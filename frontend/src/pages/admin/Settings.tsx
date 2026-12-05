@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Settings, Bell, Database, Save, CheckCircle2, Target } from 'lucide-react'
 import AdminLayout from '../../components/layout/AdminLayout'
 import MarketabilityPolicyCard from '../../components/batch/MarketabilityPolicyCard'
+import WastePlanningRatesCard from '../../components/waste/WastePlanningRatesCard'
 import { apiClient, apiErrorMessage, saveBlob } from '../../services/api'
 import AppSelect from '../../components/ui/AppSelect'
 
@@ -27,6 +28,7 @@ export default function AdminSettings() {
     }
   }
   const [farmName, setFarmName] = useState('PineTrack Farm')
+  const [farmLocation, setFarmLocation] = useState('')
   const [timezone, setTimezone] = useState('Asia/Kuala_Lumpur')
   const [language, setLanguage] = useState(LANGUAGES.find((l) => l.code === lang)!.label)
 
@@ -47,6 +49,7 @@ export default function AdminSettings() {
     apiClient.getSettings()
       .then(s => {
         setFarmName(s.farm_name)
+        setFarmLocation(s.farm_location ?? '')
         setTimezone(s.timezone)
         // Stored toggles override the defaults below; unknown ids are ignored
         setNotifications(prev => prev.map(n => n.id in s.notifications ? { ...n, value: s.notifications[n.id] } : n))
@@ -92,6 +95,7 @@ export default function AdminSettings() {
     try {
       await apiClient.updateSettings({
         farm_name: farmName,
+        farm_location: farmLocation.trim(),
         timezone,
         language,
         notifications: Object.fromEntries(notifications.map(n => [n.id, n.value])),
@@ -136,7 +140,7 @@ export default function AdminSettings() {
         <button
           onClick={handleSave}
           disabled={saving}
-          className="flex items-center gap-2 bg-green-700 hover:bg-green-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
+          className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors disabled:opacity-60"
         >
           <Save size={15} />
           {saving ? tr("Saving…") : tr("Save Changes")}
@@ -155,7 +159,7 @@ export default function AdminSettings() {
         <div className="space-y-6">
 
           {/* General settings */}
-          <div className="bg-white rounded-xl border border-gray-100 shadow-sm">
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm">
             <div className="flex items-center gap-2 px-5 py-4 border-b border-gray-100">
               <Settings size={15} className="text-slate-600" />
               <h3 className="text-sm font-bold text-gray-900">{tr("General")}</h3>
@@ -168,6 +172,18 @@ export default function AdminSettings() {
                   onChange={e => setFarmName(e.target.value)}
                   className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
                 />
+              </div>
+              <div>
+                <label htmlFor="farm-location" className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">{tr("Farm Location")}</label>
+                <input
+                  id="farm-location"
+                  value={farmLocation}
+                  maxLength={150}
+                  onChange={e => setFarmLocation(e.target.value)}
+                  placeholder={tr("e.g. Pontian, Johor")}
+                  className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
+                />
+                <p className="mt-1 text-xs text-gray-500">{tr("Used as the collection point for buyer pickups. Applies to pickups scheduled after saving.")}</p>
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
@@ -185,7 +201,7 @@ export default function AdminSettings() {
           </div>
 
           {/* Quality targets */}
-          <div className="bg-white rounded-xl border border-gray-100 shadow-sm">
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm">
             <div className="flex items-center gap-2 px-5 py-4 border-b border-gray-100">
               <Target size={15} className="text-slate-600" />
               <h3 className="text-sm font-bold text-gray-900">{tr("Quality Targets")}</h3>
@@ -235,7 +251,7 @@ export default function AdminSettings() {
           </div>
 
           {/* Data management */}
-          <div className="bg-white rounded-xl border border-gray-100 shadow-sm">
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm">
             <div className="flex items-center gap-2 px-5 py-4 border-b border-gray-100">
               <Database size={15} className="text-slate-600" />
               <h3 className="text-sm font-bold text-gray-900">{tr("Data Management")}</h3>
@@ -265,8 +281,11 @@ export default function AdminSettings() {
           {/* Marketability policy (saved on its own, as a new version) */}
           <MarketabilityPolicyCard />
 
+          {/* Waste planning rates (moved from Waste Management) */}
+          <WastePlanningRatesCard />
+
           {/* Notifications */}
-          <div className="bg-white rounded-xl border border-gray-100 shadow-sm">
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm">
             <div className="flex items-center gap-2 px-5 py-4 border-b border-gray-100">
               <Bell size={15} className="text-slate-600" />
               <h3 className="text-sm font-bold text-gray-900">{tr("Notification Preferences")}</h3>

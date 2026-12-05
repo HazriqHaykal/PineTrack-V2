@@ -1,12 +1,13 @@
 ﻿import React, { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plus, Pencil, Trash2, X, Lightbulb, Search, Sprout, Eye } from 'lucide-react'
+import { Plus, Pencil, Trash2, X, Lightbulb, Search, Sprout, Eye, Leaf, AlertTriangle } from 'lucide-react'
 import AdminLayout from '../../components/layout/AdminLayout'
 import { useCreateFromQuery } from '../../hooks/useCreateFromQuery'
 import LifecycleBadge from '../../components/batch/LifecycleBadge'
 import { GRADES, isMixed, normalizeGrade } from '../../components/batch/GradeBadge'
 import GradeSummary from '../../components/batch/GradeSummary'
 import GradingFields from '../../components/batch/GradingFields'
+import QualityFields, { EMPTY_QUALITY, QualityInputs, qualityError, qualityInputsFrom, qualityPayload } from '../../components/batch/QualityFields'
 import {
   EMPTY_GRADE_INPUTS, GradeInputs, fmtKg, gradeInputsFrom, gradesPayload, previewGrading, sameGrades,
 } from '../../components/batch/grading'
@@ -46,7 +47,7 @@ const EMPTY_FORM = {
   harvest_date:   new Date().toISOString().split('T')[0],
   quantity_kg:    '',
   grades:         { ...EMPTY_GRADE_INPUTS } as GradeInputs,
-  ripeness_level: '',
+  quality:        { ...EMPTY_QUALITY } as QualityInputs,
   harvest_status: 'pending' as HarvestStatus,
   spoilage_kg:    '0',
   /** Graded batches: rejected after grading. Others: total rejected */
@@ -56,24 +57,42 @@ const EMPTY_FORM = {
   notes:          '',
 }
 
-function Modal({ open, title, onClose, children }: {
-  open: boolean; title: string; onClose: () => void; children: React.ReactNode
+function Modal({ open, title, onClose, children, wide }: {
+  open: boolean; title: string; onClose: () => void; children: React.ReactNode; wide?: boolean
 }) {
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+      <div role="dialog" aria-modal="true" aria-label={title} className={`bg-white rounded-2xl shadow-xl w-full ${wide ? 'max-w-3xl' : 'max-w-xl'} max-h-[92vh] overflow-y-auto`}>
+        <div className="sticky top-0 z-10 bg-white flex items-center justify-between px-5 sm:px-6 py-3.5 border-b border-gray-100">
           <h3 className="font-semibold text-gray-900">{title}</h3>
           <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500">
             <X size={18} />
           </button>
         </div>
-        <div className="p-6">{children}</div>
+        <div className="px-5 sm:px-6 pt-5 pb-5 sm:pb-6">{children}</div>
       </div>
     </div>
   )
 }
+
+const LABEL_CLS = 'block text-xs font-medium text-gray-700 mb-1'
+const INPUT_CLS = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent disabled:bg-gray-50 disabled:text-gray-500'
+
+/** Small heading that separates the sections of the harvest form */
+function SectionHeading({ id, title, optional }: { id: string; title: string; optional?: boolean }) {
+  return (
+    <h4 id={id} className="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-900">
+      {title}
+      {optional && <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-gray-500">{tr("Optional")}</span>}
+    </h4>
+  )
+}
+
+/** Shared look of the summary cards: white, roomy, large value */
+const KPI_CARD  = 'bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-4 min-h-[112px]'
+const KPI_LABEL = 'text-xs font-medium text-gray-500 uppercase tracking-wide leading-7'
+const KPI_VALUE = 'text-2xl sm:text-3xl font-bold tracking-tight tabular-nums mt-1'
 
 function Toast({ msg, type }: { msg: string; type: 'success' | 'error' }) {
   return (
@@ -167,7 +186,7 @@ export default function HarvestPage() {
 
   const openCreate = () => {
     setEditing(null)
-    setForm({ ...EMPTY_FORM, grades: { ...EMPTY_GRADE_INPUTS } })
+    setForm({ ...EMPTY_FORM, grades: { ...EMPTY_GRADE_INPUTS }, quality: { ...EMPTY_QUALITY } })
     setFormError('')
     setModal(true)
   }
@@ -181,7 +200,7 @@ export default function HarvestPage() {
       harvest_date:   h.harvest_date,
       quantity_kg:    String(h.quantity_kg),
       grades:         gradeInputsFrom(h.grade_quantities),
-      ripeness_level: h.ripeness_level ? String(h.ripeness_level) : '',
+      quality:        qualityInputsFrom(h),
       harvest_status: h.harvest_status,
       spoilage_kg:    String(h.spoilage_kg),
       rejected_kg:    String(h.grading_basis === 'grade_based' ? (h.rejected_after_grading_kg ?? 0) : h.rejected_kg),
@@ -205,6 +224,11 @@ export default function HarvestPage() {
       setFormError(tr("A graded batch keeps its grade quantities. Enter them again or cancel."))
       return
     }
+    const qualityProblem = qualityError(form.quality, form.harvest_date)
+    if (qualityProblem) {
+      setFormError(qualityProblem)
+      return
+    }
     setFormError('')
     setSubmitting(true)
     try {
@@ -217,7 +241,7 @@ export default function HarvestPage() {
         await apiClient.updateHarvest(editing.id, {
           grades:         gradesChanged ? gradesPayload(form.grades, form.non_marketable) : undefined,
           ...(gradesChanged ? { non_marketable_kg: sortedOut, non_marketable_reason: form.non_marketable_reason } : {}),
-          ripeness_level: form.ripeness_level ? parseFloat(form.ripeness_level) : undefined,
+          ...qualityPayload(form.quality, 'update'),
           harvest_status: form.harvest_status,
           spoilage_kg:    parseFloat(form.spoilage_kg) || 0,
           // Graded: total rejection = non-marketable at sorting + rejected after grading
@@ -232,7 +256,7 @@ export default function HarvestPage() {
           quantity_kg:    parseFloat(form.quantity_kg),
           grades:         gradesPayload(form.grades, form.non_marketable),
           ...(sortedOut > 0 ? { non_marketable_kg: sortedOut, non_marketable_reason: form.non_marketable_reason } : {}),
-          ripeness_level: form.ripeness_level ? parseFloat(form.ripeness_level) : undefined,
+          ...qualityPayload(form.quality, 'create'),
           notes:          form.notes,
         })
         showToast(tr("Harvest created"), 'success')
@@ -305,37 +329,40 @@ export default function HarvestPage() {
     <AdminLayout>
       <div>
         {/* Page header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-7">
           <div>
-            <h1 className="text-2xl font-bold text-gray-900">{tr("Harvest Management")}</h1>
-            <p className="text-sm text-gray-500 mt-0.5">{tr("Track and manage pineapple harvest batches")}</p>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{tr("Harvest Management")}</h1>
+            <p className="text-sm sm:text-base text-gray-500 mt-1">{tr("Track and manage pineapple harvest batches")}</p>
           </div>
           <button
             onClick={openCreate}
-            className="flex items-center gap-2 bg-green-700 hover:bg-green-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium transition-colors self-start sm:self-auto"
+            className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-green-700 self-stretch sm:self-auto"
           >
-            <Plus size={16} strokeWidth={2} /> {tr("New Harvest")}
+            <Plus size={18} strokeWidth={2} /> {tr("New Harvest")}
           </button>
         </div>
 
         {/* Summary cards */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 mb-6">
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4 mb-7">
           {[
             { label: tr("Total Batches"), value: harvests.length },
             { label: tr("Total Volume"), value: `${totalQty.toLocaleString()} kg` },
           ].map((s) => (
-            <div key={s.label} className="bg-white rounded-xl border border-gray-100 shadow-sm px-4 py-3">
-              <p className="text-xs text-gray-500 uppercase tracking-wide">{s.label}</p>
-              <p className="text-xl font-bold text-gray-900 mt-0.5">{s.value}</p>
+            <div key={s.label} className={KPI_CARD}>
+              <p className={KPI_LABEL}>{s.label}</p>
+              <p className={`${KPI_VALUE} text-gray-900`}>{s.value}</p>
             </div>
           ))}
-          <div className="bg-white rounded-xl border border-gray-100 shadow-sm px-4 py-3">
-            <p className="text-xs text-gray-500 uppercase tracking-wide">
+          <div className={`${KPI_CARD} !bg-green-50/70 !border-green-200`}>
+            <div className="flex items-start justify-between gap-2">
+            <p className={`${KPI_LABEL} text-green-900/80`}>
               <span title={tr("Sum of marketable kg divided by sum of harvested kg, over batches with recorded grade quantities. Legacy and ungraded batches are left out.")}
                 className="cursor-help">{tr("Marketable Yield")}</span>
             </p>
-            <p className="text-xl font-bold text-gray-900 mt-0.5 tabular-nums">{yieldPct != null ? `${yieldPct}%` : '—'}</p>
-            <p className="text-[11px] text-gray-500 mt-0.5 truncate">
+              <Leaf size={18} strokeWidth={1.75} className="shrink-0 text-green-700" aria-hidden />
+            </div>
+            <p className={`${KPI_VALUE} text-green-900`}>{yieldPct != null ? `${yieldPct}%` : '—'}</p>
+            <p className="text-xs text-gray-600 mt-1 truncate">
               {gradeBased.length ? tr("{0} marketable", fmtKg(Math.round(gradedYield * 100) / 100)) : tr("No grade-based batches")}
               {excluded > 0 && ` · ${excluded} excluded`}
             </p>
@@ -344,21 +371,29 @@ export default function HarvestPage() {
             { label: tr("Spoilage Rate"),  rate: spoilageRatePct,  target: targets.max_spoilage_rate,  over: spoilageOverTarget },
             { label: tr("Rejection Rate"), rate: rejectionRatePct, target: targets.max_rejection_rate, over: rejectionOverTarget },
           ].map((c) => (
-            <div key={c.label} className={`rounded-xl border shadow-sm px-4 py-3 ${c.over ? 'bg-red-50 border-red-200' : 'bg-white border-gray-100'}`}>
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs text-gray-500 uppercase tracking-wide">{c.label}</p>
+            <div key={c.label} className={`${KPI_CARD} ${c.over ? '!bg-orange-50/70 !border-orange-200' : ''}`}>
+              <div className="flex items-start justify-between gap-2">
+                <p className={`${KPI_LABEL} ${c.over ? 'text-orange-900/80' : ''}`}>{c.label}</p>
+                <div className="flex items-center gap-0.5 -mr-1.5 -mt-1">
+                  {c.over && (
+                    <span title={tr("Above target")} className="inline-flex h-7 w-7 items-center justify-center text-orange-600">
+                      <AlertTriangle size={17} strokeWidth={1.75} aria-hidden />
+                      <span className="sr-only">{tr("Above target")}</span>
+                    </span>
+                  )}
                 <button
                   type="button"
                   onClick={openTargets}
                   title={tr("Edit quality targets")}
                   aria-label={tr("Edit {0} target", c.label.toLowerCase())}
-                  className="-mr-1.5 -my-1 inline-flex h-7 w-7 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-900 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-900 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600"
                 >
                   <Pencil size={14} strokeWidth={1.75} />
                 </button>
+                </div>
               </div>
-              <p className={`text-xl font-bold mt-0.5 ${c.over ? 'text-red-700' : 'text-gray-900'}`}>
-                {c.rate}% <span className="text-xs font-medium text-gray-500">{tr("/ target")} {c.target}%</span>
+              <p className={`${KPI_VALUE} ${c.over ? 'text-orange-600' : 'text-gray-900'}`}>
+                {c.rate}% <span className="text-sm font-medium text-gray-500">{tr("/ target")} {c.target}%</span>
               </p>
             </div>
           ))}
@@ -366,19 +401,19 @@ export default function HarvestPage() {
 
         {/* Filters */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-5">
-          <div className="relative flex-1 max-w-sm">
-            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+          <div className="relative flex-1 sm:max-w-md">
+            <Search size={17} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
               placeholder={tr("Search by batch # or field name…")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               aria-label={tr("Search harvests")}
-              className="w-full h-9 pl-9 pr-4 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500"
+              className="w-full h-10 pl-10 pr-4 text-sm bg-white border border-gray-200 rounded-xl shadow-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent"
             />
           </div>
           <AppSelect size="sm" aria-label={tr("Filter by grade")} value={gradeFilter} onChange={setGrade}
-            highlighted={gradeFilter !== 'all'} triggerClassName="sm:w-52"
+            highlighted={gradeFilter !== 'all'} triggerClassName="sm:w-60"
             options={GRADE_FILTERS} />
           <div className="sm:ml-auto flex items-center gap-3">
             {(search || gradeFilter !== 'all') && (
@@ -389,7 +424,7 @@ export default function HarvestPage() {
         </div>
 
         {/* Table */}
-        <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
           {loading ? (
             <div className="flex flex-col items-center justify-center h-48 text-gray-400">
               <div className="w-8 h-8 border-2 border-green-500 border-t-transparent rounded-full animate-spin mb-3" />
@@ -403,9 +438,9 @@ export default function HarvestPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[680px] text-sm">
+              <table className="w-full min-w-[760px] text-sm">
                 <thead>
-                  <tr className="border-b border-gray-100 bg-gray-50">
+                  <tr className="border-b border-green-100 bg-green-50/60">
                     {[
                       [tr("Batch"), 'w-[28%]'],
                       [tr("Harvested"), ''],
@@ -414,7 +449,7 @@ export default function HarvestPage() {
                       [tr("Lifecycle"), ''],
                       [tr("Actions"), 'text-right'],
                     ].map(([h, cls]) => (
-                      <th key={h} className={`text-left px-4 py-3 text-xs text-gray-600 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>
+                      <th key={h} scope="col" className={`text-left px-5 py-3.5 text-xs text-gray-700 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>
                         {h}
                       </th>
                     ))}
@@ -424,27 +459,27 @@ export default function HarvestPage() {
                   {filtered.map((h) => {
                     const info = batchInfo[h.id]
                     return (
-                      <tr key={h.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50/70 transition-colors">
-                        <td className="px-4 py-3">
+                      <tr key={h.id} className="border-b border-gray-100 last:border-0 hover:bg-green-50/30 transition-colors">
+                        <td className="px-5 py-4">
                           <button
                             onClick={() => navigate(`/harvest/${h.id}`)}
-                            className="text-sm font-bold text-gray-900 hover:text-green-700 whitespace-nowrap tabular-nums"
+                            className="text-[15px] font-bold text-gray-900 hover:text-green-700 whitespace-nowrap tabular-nums"
                           >
                             {h.batch_number}
                           </button>
-                          <p className="text-xs text-gray-500 mt-0.5 truncate max-w-[240px]" title={h.field_name}>{h.field_name}</p>
+                          <p className="text-sm text-gray-500 mt-0.5 truncate max-w-[240px]" title={h.field_name}>{h.field_name}</p>
                         </td>
-                        <td className="px-4 py-3 text-gray-700 whitespace-nowrap tabular-nums">{h.harvest_date}</td>
-                        <td className="px-4 py-3 text-right font-semibold text-gray-900 whitespace-nowrap tabular-nums">
+                        <td className="px-5 py-4 text-gray-600 whitespace-nowrap tabular-nums">{h.harvest_date}</td>
+                        <td className="px-5 py-4 text-right text-[15px] font-bold text-gray-900 whitespace-nowrap tabular-nums">
                           {h.quantity_kg.toLocaleString()} {tr("kg")}
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-5 py-4">
                           <GradeSummary harvest={h} />
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-5 py-4">
                           {info ? <LifecycleBadge code={info.lifecycle_status} label={tr(info.lifecycle_label)} /> : <span className="text-gray-400">—</span>}
                         </td>
-                        <td className="px-4 py-2">
+                        <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1">
                             <IconButton icon={Eye} label={tr("View {0}", h.batch_number)} onClick={() => navigate(`/harvest/${h.id}`)} />
                             <IconButton icon={Lightbulb} label={tr("PineTrack Agent insights for {0}", h.batch_number)} onClick={() => openAI(h)} />
@@ -468,174 +503,186 @@ export default function HarvestPage() {
         open={modalOpen}
         title={editing ? tr("Edit Harvest") : tr("New Harvest Batch")}
         onClose={() => setModal(false)}
+        wide
       >
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="col-span-2">
-              <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Field Name *")}</label>
-              <input
-                type="text"
-                value={form.field_name}
-                onChange={(e) => setForm({ ...form, field_name: e.target.value })}
-                disabled={!!editing}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 disabled:bg-gray-50 disabled:text-gray-400"
-                placeholder={tr("e.g. Field Block A-3")}
-                required
-              />
+        <form onSubmit={handleSubmit} className="space-y-5">
+          <section aria-labelledby="harvest-sec-info">
+            <SectionHeading id="harvest-sec-info" title={tr("Harvest Information")} />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="col-span-2">
+                <label className={LABEL_CLS}>{tr("Field Name *")}</label>
+                <input
+                  type="text"
+                  value={form.field_name}
+                  onChange={(e) => setForm({ ...form, field_name: e.target.value })}
+                  disabled={!!editing}
+                  className={INPUT_CLS}
+                  placeholder={tr("e.g. Field Block A-3")}
+                  required
+                />
+              </div>
+              <div>
+                <label className={LABEL_CLS}>{tr("Harvest Date *")}</label>
+                <input
+                  type="date"
+                  value={form.harvest_date}
+                  onChange={(e) => setForm({ ...form, harvest_date: e.target.value })}
+                  disabled={!!editing}
+                  className={INPUT_CLS}
+                  required
+                />
+              </div>
+              <div>
+                <label className={LABEL_CLS}>{tr("Quantity (kg) *")}</label>
+                <input
+                  type="number"
+                  value={form.quantity_kg}
+                  onChange={(e) => setForm({ ...form, quantity_kg: e.target.value })}
+                  min="0.1" step="0.1"
+                  disabled={!!editing}
+                  className={INPUT_CLS}
+                  required
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Harvest Date *")}</label>
-              <input
-                type="date"
-                value={form.harvest_date}
-                onChange={(e) => setForm({ ...form, harvest_date: e.target.value })}
-                disabled={!!editing}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 disabled:bg-gray-50 disabled:text-gray-400"
-                required
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Quantity (kg) *")}</label>
-              <input
-                type="number"
-                value={form.quantity_kg}
-                onChange={(e) => setForm({ ...form, quantity_kg: e.target.value })}
-                min="0.1" step="0.1"
-                disabled={!!editing}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 disabled:bg-gray-50 disabled:text-gray-400"
-                required
-              />
-            </div>
-            <div className="col-span-2 sm:col-span-1">
-              <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Ripeness Level (0–10)")}</label>
-              <input
-                type="number"
-                value={form.ripeness_level}
-                onChange={(e) => setForm({ ...form, ripeness_level: e.target.value })}
-                min="0" max="10" step="0.1"
-                placeholder={tr("Optional")}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
-              />
-            </div>
+          </section>
 
-            <div className="col-span-2 border-t border-gray-100 pt-4">
-              <p className="text-sm font-semibold text-gray-900">{tr("Grading Breakdown")}</p>
-              <p className="text-xs text-gray-500 mt-0.5 mb-3">
-                {editing?.grading_basis === 'legacy'
-                  ? tr("Legacy record graded as a single Grade {0}. Enter the kg of each grade to switch it to grade-based yield, or leave blank to keep it as is.", editing.quality_grade)
-                  : tr("Kilograms of each grade, as sorted by the farmer. Leave all blank if the batch has not been graded yet.")}
-              </p>
-              <GradingFields
-                total={form.quantity_kg}
-                values={form.grades}
-                onChange={(grades) => setForm({ ...form, grades })}
-                nonMarketable={form.non_marketable}
-                onNonMarketableChange={(v) => setForm({ ...form, non_marketable: v })}
-                reason={form.non_marketable_reason}
-                onReasonChange={(v) => setForm({ ...form, non_marketable_reason: v })}
-                emptyHint={editing?.grading_basis === 'grade_based'
-                  ? tr("A graded batch must keep its grade quantities.")
-                  : tr("No grades entered: the batch stays ungraded.")}
-                idPrefix="harvest-grade"
-              />
-            </div>
+          <section aria-labelledby="harvest-sec-grading" className="border-t border-gray-100 pt-4">
+            <SectionHeading id="harvest-sec-grading" title={tr("Grading Breakdown")} optional />
+            <p className="-mt-1.5 mb-3 text-xs text-gray-500">
+              {editing?.grading_basis === 'legacy'
+                ? tr("Legacy record graded as a single Grade {0}. Enter the kg of each grade to switch it to grade-based yield, or leave blank to keep it as is.", editing.quality_grade)
+                : tr("Kilograms of each grade, as sorted by the farmer. Leave all blank if the batch has not been graded yet.")}
+            </p>
+            <GradingFields
+              total={form.quantity_kg}
+              values={form.grades}
+              onChange={(grades) => setForm({ ...form, grades })}
+              nonMarketable={form.non_marketable}
+              onNonMarketableChange={(v) => setForm({ ...form, non_marketable: v })}
+              reason={form.non_marketable_reason}
+              onReasonChange={(v) => setForm({ ...form, non_marketable_reason: v })}
+              emptyHint={editing?.grading_basis === 'grade_based'
+                ? tr("A graded batch must keep its grade quantities.")
+                : tr("No grades entered: the batch stays ungraded.")}
+              idPrefix="harvest-grade"
+            />
+          </section>
 
-            {editing && (
-              <>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Harvest Status")}</label>
-                  <AppSelect
-                    aria-label={tr("Harvest status")}
-                    value={form.harvest_status}
-                    onChange={(v) => setForm({ ...form, harvest_status: v as HarvestStatus })}
-                    options={HARVEST_STATUSES.map((s) => ({ value: s, label: trEnum(s).replace(/^\w/, (c) => c.toUpperCase()) }))}
-                  />
-                </div>
-                {(() => {
-                  const g = previewGrading(form.quantity_kg, form.grades, policy?.marketable_grades ?? editing.marketable_grades ?? [], form.non_marketable)
-                  const spoiled = parseFloat(form.spoilage_kg) || 0
-                  const rejected = parseFloat(form.rejected_kg) || 0
-                  return !g.empty ? (
-                    <div className="col-span-2 grid grid-cols-2 gap-4 bg-gray-50 rounded-lg p-3">
-                      <div>
-                        <label htmlFor="spoilage_kg" className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Spoilage (kg)")}</label>
-                        <input
-                          id="spoilage_kg"
-                          type="number"
-                          value={form.spoilage_kg}
-                          onChange={(e) => setForm({ ...form, spoilage_kg: e.target.value })}
-                          min="0" step="0.01"
-                          className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 bg-white"
-                        />
+          <section aria-labelledby="harvest-sec-quality" className="border-t border-gray-100 pt-4">
+            <SectionHeading id="harvest-sec-quality" title={tr("Quality Measurements")} optional />
+            <QualityFields
+              values={form.quality}
+              onChange={(quality) => setForm({ ...form, quality })}
+              harvestDate={form.harvest_date}
+              suggestions={[...new Set(harvests.map((h) => h.maturity_index).filter((v): v is string => !!v))]}
+              idPrefix="harvest-quality"
+              inputCls={INPUT_CLS}
+              labelCls={LABEL_CLS}
+            />
+          </section>
+
+          <section className="border-t border-gray-100 pt-4">
+            <div className="grid grid-cols-2 gap-3">
+
+              {editing && (
+                <>
+                  <div>
+                    <label className={LABEL_CLS}>{tr("Harvest Status")}</label>
+                    <AppSelect
+                      aria-label={tr("Harvest status")}
+                      value={form.harvest_status}
+                      onChange={(v) => setForm({ ...form, harvest_status: v as HarvestStatus })}
+                      options={HARVEST_STATUSES.map((s) => ({ value: s, label: trEnum(s).replace(/^\w/, (c) => c.toUpperCase()) }))}
+                    />
+                  </div>
+                  {(() => {
+                    const g = previewGrading(form.quantity_kg, form.grades, policy?.marketable_grades ?? editing.marketable_grades ?? [], form.non_marketable)
+                    const spoiled = parseFloat(form.spoilage_kg) || 0
+                    const rejected = parseFloat(form.rejected_kg) || 0
+                    return !g.empty ? (
+                      <div className="col-span-2 grid grid-cols-2 gap-3 bg-gray-50 rounded-lg p-3">
+                        <div>
+                          <label htmlFor="spoilage_kg" className={LABEL_CLS}>{tr("Spoilage (kg)")}</label>
+                          <input
+                            id="spoilage_kg"
+                            type="number"
+                            value={form.spoilage_kg}
+                            onChange={(e) => setForm({ ...form, spoilage_kg: e.target.value })}
+                            min="0" step="0.01"
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="rejected_kg" className={LABEL_CLS}>{tr("Rejected after grading (kg)")}</label>
+                          <input
+                            id="rejected_kg"
+                            type="number"
+                            value={form.rejected_kg}
+                            onChange={(e) => setForm({ ...form, rejected_kg: e.target.value })}
+                            min="0" step="0.01"
+                            className={INPUT_CLS}
+                          />
+                        </div>
+                        <p className="col-span-2 text-xs text-gray-600">
+                          {tr("Fruit spoiled or rejected after grading is deducted from the graded quantities; non-marketable fruit at sorting is entered above.")}
+                          {g.reconciled && tr(" Marketable quantity: {0} (calculated on save).", fmtKg(Math.max(Math.round((g.marketable - spoiled - rejected) * 100) / 100, 0)))}
+                        </p>
                       </div>
-                      <div>
-                        <label htmlFor="rejected_kg" className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Rejected after grading (kg)")}</label>
-                        <input
-                          id="rejected_kg"
-                          type="number"
-                          value={form.rejected_kg}
-                          onChange={(e) => setForm({ ...form, rejected_kg: e.target.value })}
-                          min="0" step="0.01"
-                          className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 bg-white"
-                        />
-                      </div>
-                      <p className="col-span-2 text-xs text-gray-600">
-                        {tr("Fruit spoiled or rejected after grading is deducted from the graded quantities; non-marketable fruit at sorting is entered above.")}
-                        {g.reconciled && tr(" Marketable quantity: {0} (calculated on save).", fmtKg(Math.max(Math.round((g.marketable - spoiled - rejected) * 100) / 100, 0)))}
-                      </p>
+                    ) : (
+                  <div className="col-span-2 grid grid-cols-2 gap-3 bg-gray-50 rounded-lg p-3">
+                    <div>
+                      <label className={LABEL_CLS}>{tr("Spoilage (kg)")}</label>
+                      <input
+                        type="number"
+                        value={form.spoilage_kg}
+                        onChange={(e) => setForm({ ...form, spoilage_kg: e.target.value })}
+                        min="0" step="0.1"
+                        className={INPUT_CLS}
+                      />
                     </div>
-                  ) : (
-                <div className="col-span-2 grid grid-cols-2 gap-4 bg-gray-50 rounded-lg p-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Spoilage (kg)")}</label>
-                    <input
-                      type="number"
-                      value={form.spoilage_kg}
-                      onChange={(e) => setForm({ ...form, spoilage_kg: e.target.value })}
-                      min="0" step="0.1"
-                      className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 bg-white"
-                    />
+                    <div>
+                      <label className={LABEL_CLS}>{tr("Rejected (kg)")}</label>
+                      <input
+                        type="number"
+                        value={form.rejected_kg}
+                        onChange={(e) => setForm({ ...form, rejected_kg: e.target.value })}
+                        min="0" step="0.1"
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <p className="col-span-2 text-xs text-gray-500">
+                      {editing.grading_basis === 'legacy' ? tr("Legacy calculation") : tr("Provisional, until graded")}{tr(": marketable = harvested − spoilage − rejected =")} {Math.max(parseFloat(form.quantity_kg || '0') - (parseFloat(form.spoilage_kg) || 0) - (parseFloat(form.rejected_kg) || 0), 0).toFixed(2)} {tr("kg")}
+                    </p>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Rejected (kg)")}</label>
-                    <input
-                      type="number"
-                      value={form.rejected_kg}
-                      onChange={(e) => setForm({ ...form, rejected_kg: e.target.value })}
-                      min="0" step="0.1"
-                      className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 bg-white"
-                    />
-                  </div>
-                  <p className="col-span-2 text-xs text-gray-500">
-                    {editing.grading_basis === 'legacy' ? tr("Legacy calculation") : tr("Provisional, until graded")}{tr(": marketable = harvested − spoilage − rejected =")} {Math.max(parseFloat(form.quantity_kg || '0') - (parseFloat(form.spoilage_kg) || 0) - (parseFloat(form.rejected_kg) || 0), 0).toFixed(2)} {tr("kg")}
-                  </p>
-                </div>
-                  )
-                })()}
-              </>
-            )}
+                    )
+                  })()}
+                </>
+              )}
 
-            <div className="col-span-2">
-              <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("Notes")}</label>
-              <textarea
-                value={form.notes}
-                onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                rows={3}
-                placeholder={tr("Optional notes…")}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 resize-none"
-              />
+              <div className="col-span-2">
+                <label className={LABEL_CLS}>{tr("Notes")}</label>
+                <textarea
+                  value={form.notes}
+                  onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                  rows={2}
+                  placeholder={tr("Optional notes…")}
+                  className={`${INPUT_CLS} resize-none`}
+                />
+              </div>
             </div>
-          </div>
+          </section>
           {formError && (
             <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{formError}</p>
           )}
-          <div className="flex gap-3 pt-2">
+          {/* Sticky so the actions stay visible while the form scrolls */}
+          <div className="sticky bottom-0 z-10 -mx-5 sm:-mx-6 -mb-5 sm:-mb-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 sm:gap-3 border-t border-gray-100 bg-white px-5 sm:px-6 py-3">
             <button type="button" onClick={() => setModal(false)}
-              className="flex-1 px-4 py-2.5 border border-gray-200 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors">
+              className="px-4 py-2 border border-gray-200 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors sm:min-w-28">
               {tr("Cancel")}
             </button>
             <button type="submit" disabled={submitting}
-              className="flex-1 px-4 py-2.5 bg-green-700 hover:bg-green-800 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-60">
+              className="px-4 py-2 bg-green-700 hover:bg-green-800 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-60 sm:min-w-36">
               {submitting ? tr("Saving…") : editing ? tr("Update Harvest") : tr("Create Harvest")}
             </button>
           </div>

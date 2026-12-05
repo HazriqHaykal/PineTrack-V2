@@ -6,14 +6,22 @@ All quantities are kilograms, handled as Decimal rounded to 0.01 kg:
   Marketable = from yield_calc.compute_yield(), the only marketable calculation:
                grade-based batches: marketable grades - spoilage - rejected
                legacy/ungraded:     Harvested - Spoilage - Rejected
-  Reserved   = cargo weight of linked transports that are pending or in transit
-  Delivered  = cargo weight of linked transports marked delivered
-  Dispatched = in transit + delivered (cumulative: everything that has left the farm)
-  Available  = Marketable - Reserved - Delivered
+  Reserved   = planned quantity (cargo weight) of linked arrangements still open:
+               buyer pickups Scheduled or Ready, farm deliveries Scheduled or In Transit
+  Delivered  = cargo weight of farm deliveries marked delivered
+  Collected  = actual quantity of buyer pickups confirmed as collected
+  Fulfilled  = Delivered + Collected
+  Dispatched = in transit + fulfilled (cumulative: everything that has left the farm)
+  Available  = Marketable - Reserved - Fulfilled
   Withheld   = what would be available on a batch rejected at grading; it cannot be allocated
 
-The cargo weight of a batch-linked transport is the only source of allocated
-quantity, and cancelled transports hold no stock.
+Each arrangement counts once: its planned quantity while open, its fulfilled
+quantity once completed, nothing once cancelled. Partial collection rule: a
+confirmed collection is closed, so it counts only the quantity actually
+collected. Any shortfall against the plan is released back to available stock
+(the fruit never left the farm); nothing stays reserved for it. Collecting more
+than planned needs the extra to be available. Marketable yield is unaffected:
+collected and delivered fruit stays part of the batch's marketable quantity.
 
 Waste records linked to a batch describe losses already entered as spoilage or
 rejection on that batch. They classify those losses and are never subtracted
@@ -31,7 +39,8 @@ from app.config import is_sqlite
 from app.models import BatchEvent, Harvest, Transport, Waste
 from app.services.yield_calc import GRADES, KG, ZERO, compute_yield, kg  # noqa: F401 - kg is re-exported
 
-ACTIVE_TRANSPORT_STATUSES = ("pending", "in_transit")
+ACTIVE_TRANSPORT_STATUSES = ("pending", "ready", "in_transit")
+COMPLETED_TRANSPORT_STATUSES = ("delivered", "collected")
 
 LIFECYCLE_LABELS = {
     "awaiting_inspection": "Awaiting Inspection",
@@ -39,14 +48,15 @@ LIFECYCLE_LABELS = {
     "partially_allocated": "Partially Allocated",
     "fully_allocated": "Fully Allocated",
     "in_transit": "In Transit",
-    "partially_delivered": "Partially Delivered",
-    "delivered": "Delivered",
+    "partially_delivered": "Partially Fulfilled",
+    "delivered": "Fulfilled",
     "closed": "Closed / Rejected",
 }
 
 WASTE_POLICY = (
-    "Waste records classify the spoilage and rejection already recorded on this batch. "
-    "They are not subtracted from stock a second time."
+    "Waste records explain the spoilage and rejection recorded on this batch and are never subtracted a second time. "
+    "Waste found at grading explains the rejection recorded then; a loss after grading is recorded once, as batch "
+    "spoilage; operational waste has no stock effect."
 )
 
 HISTORY_UNAVAILABLE = (
@@ -106,14 +116,15 @@ class BatchService:
 
     @staticmethod
     def _transport_rows(db: Session, batch_ids: List[int]) -> List[Tuple]:
-        """(id, harvest_id, status, cargo_weight_kg) for transports linked to the batches.
+        """(id, harvest_id, status, cargo_weight_kg, actual_quantity_kg) for transports linked to the batches.
 
         A column query, so values come from the database rather than objects cached in the session.
         """
         if not batch_ids:
             return []
         return db.query(
-            Transport.id, Transport.harvest_id, Transport.status, Transport.cargo_weight_kg
+            Transport.id, Transport.harvest_id, Transport.status, Transport.cargo_weight_kg,
+            Transport.actual_quantity_kg,
         ).filter(Transport.harvest_id.in_(batch_ids)).all()
 
     @staticmethod
@@ -124,10 +135,12 @@ class BatchService:
         spoilage_kg=None,
         rejected_kg=None,
         grade_rows=None,
+        sorted_out_kg=None,
     ) -> Dict[str, Decimal]:
         """
-        Reconcile one batch. spoilage_kg, rejected_kg and grade_rows
-        ((grade, kg, is_marketable) tuples) override the stored values to test a proposed change.
+        Reconcile one batch. spoilage_kg, rejected_kg, grade_rows ((grade, kg,
+        is_marketable) tuples) and sorted_out_kg (damaged / rejected at sorting)
+        override the stored values to test a proposed change.
         """
         if grade_rows is None:
             grade_rows = [(g.grade, g.quantity_kg, g.is_marketable) for g in harvest.grades]
@@ -137,19 +150,28 @@ class BatchService:
             harvest.rejected_kg if rejected_kg is None else rejected_kg,
             grade_rows,
             harvest.quality_grade,
+            harvest.sorted_out_kg if sorted_out_kg is None else sorted_out_kg,
         )
         harvested, spoilage, rejected, marketable = y["harvested"], y["spoilage"], y["rejected"], y["marketable"]
 
-        pending = in_transit = delivered = ZERO
+        pending = in_transit = delivered = collected = ZERO
         unquantified = 0
-        for transport_id, _, status, weight in transport_rows:
+        for transport_id, _, status, weight, actual in transport_rows:
             if transport_id == exclude_transport_id or status == "cancelled":
+                continue
+            if status == "collected":
+                # The confirmed quantity; any shortfall against the plan is released
+                amount = actual if actual is not None else weight
+                if amount is None:
+                    unquantified += 1
+                else:
+                    collected += kg(amount)
                 continue
             if weight is None:
                 # Older transports may have no cargo weight; they cannot be counted
                 unquantified += 1
                 continue
-            if status == "pending":
+            if status in ("pending", "ready"):
                 pending += kg(weight)
             elif status == "in_transit":
                 in_transit += kg(weight)
@@ -157,6 +179,7 @@ class BatchService:
                 delivered += kg(weight)
 
         reserved = pending + in_transit
+        fulfilled = delivered + collected
         return {
             "harvested": harvested,
             "spoilage": spoilage,
@@ -166,8 +189,10 @@ class BatchService:
             "in_transit": in_transit,
             "reserved": reserved,
             "delivered": delivered,
-            "dispatched": in_transit + delivered,
-            "available": marketable - reserved - delivered,
+            "collected": collected,
+            "fulfilled": fulfilled,
+            "dispatched": in_transit + fulfilled,
+            "available": marketable - reserved - fulfilled,
             "unquantified": unquantified,
             "yield": y,
         }
@@ -191,8 +216,9 @@ class BatchService:
         Rules, first match wins (cancelled transports are ignored throughout):
           1. Graded as rejected, or nothing marketable           -> Closed / Rejected
           2. Any linked transport in transit                     -> In Transit
-          3. Something delivered, nothing reserved or available  -> Delivered
-          4. Something delivered                                 -> Partially Delivered
+          3. Something collected or delivered, nothing reserved
+             or available                                        -> Fulfilled
+          4. Something collected or delivered                    -> Partially Fulfilled
           5. Stock reserved, nothing left available              -> Fully Allocated
           6. Stock reserved                                      -> Partially Allocated
           7. Grading status still pending                        -> Awaiting Inspection
@@ -209,12 +235,14 @@ class BatchService:
             )
         elif q["in_transit"] > 0:
             code, reason = "in_transit", f"{fmt_kg(q['in_transit'])} on the road."
-        elif q["delivered"] > 0 and q["reserved"] == 0 and available <= 0:
-            code, reason = "delivered", f"All {fmt_kg(q['delivered'])} of marketable stock delivered."
-        elif q["delivered"] > 0:
-            code, reason = "partially_delivered", f"{fmt_kg(q['delivered'])} delivered, {fmt_kg(max(available, ZERO))} still available."
+        elif q["fulfilled"] > 0 and q["reserved"] == 0 and available <= 0:
+            code, reason = "delivered", f"All {fmt_kg(q['fulfilled'])} of marketable stock {BatchService._fulfilled_text(q)}."
+        elif q["fulfilled"] > 0:
+            code, reason = "partially_delivered", (
+                f"{fmt_kg(q['fulfilled'])} {BatchService._fulfilled_text(q)}, {fmt_kg(max(available, ZERO))} still available."
+            )
         elif q["reserved"] > 0 and available <= 0:
-            code, reason = "fully_allocated", f"All {fmt_kg(q['reserved'])} reserved for transport."
+            code, reason = "fully_allocated", f"All {fmt_kg(q['reserved'])} reserved for pickup or delivery."
         elif q["reserved"] > 0:
             code, reason = "partially_allocated", f"{fmt_kg(q['reserved'])} reserved, {fmt_kg(available)} still available."
         elif harvest.harvest_status == "pending":
@@ -224,13 +252,21 @@ class BatchService:
         return {"code": code, "label": LIFECYCLE_LABELS[code], "reason": reason}
 
     @staticmethod
+    def _fulfilled_text(q: Dict) -> str:
+        if q["collected"] > 0 and q["delivered"] > 0:
+            return "collected or delivered"
+        return "collected by buyers" if q["collected"] > 0 else "delivered"
+
+    @staticmethod
     def reconciliation(db: Session, harvest: Harvest) -> Dict:
         """Full quantity summary for one batch, in kg"""
         q = BatchService.quantities(db, harvest)
-        waste_kg = sum(
-            (kg(w) for (w,) in db.query(Waste.quantity_kg).filter(Waste.harvest_id == harvest.id)),
-            ZERO,
-        )
+        # Operational waste is not harvested fruit, so it does not explain the batch's losses
+        rows = db.query(Waste.quantity_kg, Waste.loss_stage).filter(Waste.harvest_id == harvest.id).all()
+        waste_kg = sum((kg(w) for w, stage in rows if stage != "operational"), ZERO)
+        post_grading_kg = sum((kg(w) for w, stage in rows if stage == "post_grading"), ZERO)
+        at_grading_kg = sum((kg(w) for w, stage in rows if stage == "grading"), ZERO)
+        operational_kg = sum((kg(w) for w, stage in rows if stage == "operational"), ZERO)
         y = q["yield"]
         losses = y["losses"]
         available, withheld = BatchService._sellable(harvest, q)
@@ -243,11 +279,14 @@ class BatchService:
             "rejected_kg": _float(q["rejected"]),
             "non_marketable_kg": _float(y["non_marketable"] or ZERO),
             "rejected_at_sorting_kg": _float(y["rejected_at_sorting"] or ZERO),
+            "pending_classification_kg": _float(y["pending"] or ZERO),
             "marketable_kg": _float(q["marketable"]),
             "pending_kg": _float(q["pending"]),
             "in_transit_kg": _float(q["in_transit"]),
             "reserved_kg": _float(q["reserved"]),
             "delivered_kg": _float(q["delivered"]),
+            "collected_kg": _float(q["collected"]),
+            "fulfilled_kg": _float(q["fulfilled"]),
             "dispatched_kg": _float(q["dispatched"]),
             "available_kg": _float(available),
             "withheld_kg": _float(withheld),
@@ -255,6 +294,9 @@ class BatchService:
             "over_allocated_kg": _float(max(-q["available"], ZERO)),
             "unquantified_transports": q["unquantified"],
             "waste_recorded_kg": _float(waste_kg),
+            "waste_at_grading_kg": _float(at_grading_kg),
+            "waste_post_grading_kg": _float(post_grading_kg),
+            "waste_operational_kg": _float(operational_kg),
             "recorded_losses_kg": _float(losses),
             "unclassified_losses_kg": _float(max(losses - waste_kg, ZERO)),
             "waste_exceeds_losses_kg": _float(max(waste_kg - losses, ZERO)),
@@ -280,6 +322,7 @@ class BatchService:
                 "marketable_kg": _float(q["marketable"]),
                 "reserved_kg": _float(q["reserved"]),
                 "delivered_kg": _float(q["delivered"]),
+                "collected_kg": _float(q["collected"]),
                 "available_kg": _float(available),
             })
         return items
@@ -326,7 +369,7 @@ class BatchService:
 
     @staticmethod
     def check_harvest_change(
-        db: Session, harvest: Harvest, spoilage_kg, rejected_kg, harvest_status, grade_rows=None
+        db: Session, harvest: Harvest, spoilage_kg, rejected_kg, harvest_status, grade_rows=None, sorted_out_kg=None
     ) -> None:
         """
         Refuse grading changes that would leave existing transport commitments
@@ -341,15 +384,16 @@ class BatchService:
         current = BatchService._quantities(harvest, rows)
         q = BatchService._quantities(
             harvest, rows, spoilage_kg=spoilage_kg, rejected_kg=rejected_kg, grade_rows=grade_rows,
+            sorted_out_kg=sorted_out_kg,
         )
 
-        committed = q["reserved"] + q["delivered"]
+        committed = q["reserved"] + q["fulfilled"]
         if q["marketable"] < current["marketable"] and q["marketable"] < committed:
             if q["yield"]["basis"] == "grade_based":
                 raise ValueError(
-                    f"Batch {harvest.batch_number} has {fmt_kg(committed)} committed to transports "
-                    f"(reserved or delivered). This change would leave only {fmt_kg(q['marketable'])} marketable. "
-                    f"Cancel or reduce those transports first"
+                    f"Batch {harvest.batch_number} has {fmt_kg(committed)} committed to pickups and deliveries "
+                    f"(reserved, collected or delivered). This change would leave only {fmt_kg(q['marketable'])} "
+                    f"marketable. Cancel or reduce those arrangements first"
                 )
             raise ValueError(
                 f"Batch {harvest.batch_number} has {fmt_kg(committed)} committed to transports, so spoilage "
@@ -358,8 +402,32 @@ class BatchService:
 
         if harvest_status == "rejected" and harvest.harvest_status != "rejected" and q["reserved"] > 0:
             raise ValueError(
-                f"Batch {harvest.batch_number} has {fmt_kg(q['reserved'])} reserved on pending or in-transit "
-                f"transports. Cancel or complete them before rejecting the batch"
+                f"Batch {harvest.batch_number} has {fmt_kg(q['reserved'])} reserved on open pickups or "
+                f"deliveries. Cancel or complete them before rejecting the batch"
+            )
+
+    @staticmethod
+    def check_waste_capacity(
+        db: Session, harvest: Harvest, quantity_kg, exclude_waste_id: Optional[int] = None
+    ) -> None:
+        """
+        Waste linked to a batch classifies losses already counted on it, so all
+        of the batch's waste together can never be more than was harvested.
+
+        Raises:
+            ValueError: with a message suitable for the user
+        """
+        query = db.query(Waste.quantity_kg).filter(Waste.harvest_id == harvest.id)
+        if exclude_waste_id is not None:
+            query = query.filter(Waste.id != exclude_waste_id)
+        recorded = sum((kg(w) for (w,) in query), ZERO)
+        harvested = kg(harvest.quantity_kg)
+        amount = kg(quantity_kg)
+        if recorded + amount > harvested:
+            room = max(harvested - recorded, ZERO)
+            raise ValueError(
+                f"Batch {harvest.batch_number} harvested {fmt_kg(harvested)} and already has {fmt_kg(recorded)} "
+                f"of waste recorded, so at most {fmt_kg(room)} more can be linked to it"
             )
 
     # ── Timeline events ──────────────────────────────────────────────────
@@ -446,6 +514,9 @@ class BatchService:
         return {
             "quality_grade": harvest.quality_grade,
             "ripeness_level": harvest.ripeness_level,
+            "maturity_index": harvest.maturity_index,
+            "hormone_application_date": harvest.hormone_application_date,
+            "brix": harvest.brix,
             "harvest_status": harvest.harvest_status,
             "spoilage_kg": harvest.spoilage_kg,
             "rejected_kg": harvest.rejected_kg,
@@ -454,18 +525,20 @@ class BatchService:
             "marketable_grades": harvest.marketable_grades,
             "policy_version": harvest.grading_policy_version,
             "sorted_out_kg": harvest.rejected_at_sorting_kg,
+            "pending_kg": harvest.pending_classification_kg,
             "marketable_kg": harvest.marketable_yield_kg,
             "marketable_percent": harvest.marketable_yield_percent,
         }
 
     @staticmethod
     def grade_snapshot(harvest: Harvest) -> Optional[Dict[str, float]]:
+        """Stored grades only: an A-D batch from before grade AA has no AA entry"""
         quantities = harvest.grade_quantities
-        return {g: quantities.get(g, 0.0) for g in GRADES} if quantities is not None else None
+        return {g: quantities[g] for g in GRADES if g in quantities} if quantities is not None else None
 
     @staticmethod
     def describe_grades(grades: Dict[str, float]) -> str:
-        return ", ".join(f"{g} {fmt_kg(grades.get(g, 0))}" for g in GRADES)
+        return ", ".join(f"{g} {fmt_kg(grades[g])}" for g in GRADES if g in grades)
 
     @staticmethod
     def log_grading(db: Session, before: Optional[Dict], harvest: Harvest, actor_id: Optional[int]) -> None:
@@ -496,7 +569,9 @@ class BatchService:
             else:
                 lead = f"Grading breakdown recorded: {BatchService.describe_grades(after['grades'])}."
             if sorted_out:
-                lead += f" Non-marketable at sorting: {fmt_kg(sorted_out)} (logged in Waste Management)."
+                lead += f" Damaged / rejected at sorting: {fmt_kg(sorted_out)}."
+            if after["pending_kg"]:
+                lead += f" Pending classification: {fmt_kg(after['pending_kg'])}."
             description = f"{lead} {yield_text}"
         else:
             event_type = "grading_updated"
@@ -505,7 +580,10 @@ class BatchService:
                 for g in GRADES if kg(old_grades.get(g, 0)) != kg(after["grades"].get(g, 0))
             ]
             if kg(old_sorted_out) != kg(sorted_out):
-                changed.append(f"non-marketable {fmt_kg(old_sorted_out)} to {fmt_kg(sorted_out)}")
+                changed.append(f"damaged / rejected {fmt_kg(old_sorted_out)} to {fmt_kg(sorted_out)}")
+            old_pending = before.get("pending_kg") or 0
+            if kg(old_pending) != kg(after["pending_kg"] or 0):
+                changed.append(f"pending {fmt_kg(old_pending)} to {fmt_kg(after['pending_kg'] or 0)}")
             description = (f"Grade quantities changed: {', '.join(changed) or 'none'}. "
                            f"Marketable yield recalculated: {yield_text}")
             if before["policy_version"] and version and before["policy_version"] != version:
@@ -518,6 +596,7 @@ class BatchService:
                 "new_grades": after["grades"],
                 "previous_non_marketable_kg": old_sorted_out if before else None,
                 "new_non_marketable_kg": sorted_out,
+                "pending_classification_kg": after["pending_kg"],
                 "previous_marketable_kg": before["marketable_kg"] if before else None,
                 "new_marketable_kg": after["marketable_kg"],
                 "previous_marketable_percent": before["marketable_percent"] if before else None,
@@ -540,6 +619,9 @@ class BatchService:
                 "harvest_date": harvest.harvest_date,
                 "quality_grade": harvest.quality_grade,
                 "ripeness_level": harvest.ripeness_level,
+                "maturity_index": harvest.maturity_index,
+                "hormone_application_date": harvest.hormone_application_date,
+                "brix": harvest.brix,
             },
         )
 
@@ -547,7 +629,8 @@ class BatchService:
     def log_harvest_changes(db: Session, before: Dict, harvest: Harvest, actor_id: Optional[int]) -> None:
         """One event per kind of change; nothing when nothing changed"""
         after = BatchService.harvest_snapshot(harvest)
-        tracked = ("quality_grade", "ripeness_level", "harvest_status", "spoilage_kg", "rejected_kg", "notes")
+        tracked = ("quality_grade", "ripeness_level", "maturity_index", "hormone_application_date", "brix",
+                   "harvest_status", "spoilage_kg", "rejected_kg", "notes")
         changed = {k: {"from": before[k], "to": after[k]} for k in tracked if before[k] != after[k]}
 
         # A new grading breakdown also sets the overall grade; the grading event covers it
@@ -561,15 +644,24 @@ class BatchService:
                 {"changes": {k: changed[k] for k in keys}},
             )
 
-        quality_keys = [k for k in ("quality_grade", "ripeness_level") if k in changed]
+        quality_keys = [k for k in ("quality_grade", "ripeness_level", "maturity_index",
+                                    "hormone_application_date", "brix") if k in changed]
         if quality_keys:
             parts = []
             if "quality_grade" in changed:
                 grade = harvest.quality_grade
                 parts.append("Batch marked ungraded." if grade == "ungraded" else f"Grade {grade} assigned.")
-            if harvest.ripeness_level is not None:
+            if "ripeness_level" in changed and harvest.ripeness_level is not None:
                 parts.append(f"Ripeness level: {_num(harvest.ripeness_level)}/10.")
-            record("quality_updated", " ".join(parts), quality_keys)
+            if "maturity_index" in changed:
+                parts.append(f"Maturity index: {harvest.maturity_index}." if harvest.maturity_index
+                             else "Maturity index cleared.")
+            if "brix" in changed:
+                parts.append(f"Brix: {_num(harvest.brix)} °Brix." if harvest.brix is not None else "Brix cleared.")
+            if "hormone_application_date" in changed:
+                parts.append(f"Hormone applied: {harvest.hormone_application_date}."
+                             if harvest.hormone_application_date else "Hormone application date cleared.")
+            record("quality_updated", " ".join(parts) or "Quality details updated.", quality_keys)
 
         if "harvest_status" in changed:
             record(
@@ -608,8 +700,17 @@ class BatchService:
             "status": transport.status,
             "cargo_weight_kg": transport.cargo_weight_kg,
             "destination": transport.destination,
+            "buyer_name": transport.buyer_name,
+            "arrangement_type": transport.arrangement_type,
             "scheduled_date": transport.scheduled_date,
         }
+
+    @staticmethod
+    def describe_transport(snapshot: Dict) -> str:
+        """'Pickup by Buyer X' or 'Delivery to Y', for event descriptions"""
+        if snapshot.get("arrangement_type") == "buyer_pickup":
+            return f"Pickup by {snapshot.get('buyer_name') or 'buyer'}"
+        return f"Delivery to {snapshot.get('destination')}"
 
     @staticmethod
     def log_transport_change(
@@ -621,9 +722,12 @@ class BatchService:
         new_batch = after["harvest_id"]
         dest = transport.destination
         weight = transport.cargo_weight_kg
+        what = BatchService.describe_transport(after)
+        pickup = transport.arrangement_type == "buyer_pickup"
 
         def record(batch_id: int, event_type: str, description: str, extra: Optional[Dict] = None) -> None:
-            metadata = {"destination": dest, "cargo_weight_kg": weight, "status": transport.status}
+            metadata = {"destination": dest, "cargo_weight_kg": weight, "status": transport.status,
+                        "arrangement_type": transport.arrangement_type, "buyer_name": transport.buyer_name}
             metadata.update(extra or {})
             BatchService.record_event(db, batch_id, event_type, description, actor_id,
                                       "transport", transport.id, metadata)
@@ -631,15 +735,16 @@ class BatchService:
         if old_batch and old_batch != new_batch:
             old_weight = before["cargo_weight_kg"]
             record(old_batch, "transport_unlinked",
-                   f"Delivery to {before['destination']} unlinked from this batch"
+                   f"{BatchService.describe_transport(before)} unlinked from this batch"
                    + (f"; {fmt_kg(old_weight)} no longer allocated." if old_weight else "."),
                    {"cargo_weight_kg": old_weight, "moved_to_batch_id": new_batch})
 
         if new_batch and new_batch != old_batch:
             amount = f"{fmt_kg(weight)} allocated" if weight else "Allocated (no cargo weight recorded)"
             status_note = "" if transport.status == "pending" else f" Status: {_label(transport.status)}."
+            target = (f"buyer pickup by {transport.buyer_name or 'buyer'}" if pickup else f"delivery to {dest}")
             record(new_batch, "transport_allocated",
-                   f"{amount} for delivery to {dest} on {transport.scheduled_date:%d %b %Y}.{status_note}",
+                   f"{amount} for {target} on {transport.scheduled_date:%d %b %Y}.{status_note}",
                    {"scheduled_date": transport.scheduled_date})
             return
 
@@ -649,15 +754,17 @@ class BatchService:
         # Same batch: allocation edits, then status changes
         changes = {
             k: {"from": before[k], "to": after[k]}
-            for k in ("cargo_weight_kg", "destination", "scheduled_date")
-            if before[k] != after[k]
+            for k in ("cargo_weight_kg", "destination", "buyer_name", "scheduled_date")
+            if before.get(k) != after[k]
         }
         if changes:
             parts = []
             if "cargo_weight_kg" in changes:
-                parts.append(f"cargo {fmt_kg(before['cargo_weight_kg'])} to {fmt_kg(weight)}")
-            if "destination" in changes:
+                parts.append(f"{'planned quantity' if pickup else 'cargo'} {fmt_kg(before['cargo_weight_kg'])} to {fmt_kg(weight)}")
+            if "destination" in changes and not pickup:
                 parts.append(f"destination {before['destination']} to {dest}")
+            if "buyer_name" in changes and pickup:
+                parts.append(f"buyer {before.get('buyer_name') or '-'} to {transport.buyer_name}")
             if "scheduled_date" in changes:
                 parts.append(f"date {before['scheduled_date']:%d %b %Y} to {transport.scheduled_date:%d %b %Y}")
             record(new_batch, "allocation_changed",
@@ -669,17 +776,30 @@ class BatchService:
         status_change = {"changes": {"status": {"from": old_status, "to": new_status}}}
         if new_status == "in_transit":
             record(new_batch, "transport_dispatched",
-                   f"Delivery to {dest} changed from {_label(old_status)} to In Transit.", status_change)
+                   f"{what} changed from {_label(old_status)} to In Transit.", status_change)
         elif new_status == "delivered":
             record(new_batch, "transport_delivered",
                    f"{fmt_kg(weight)} confirmed delivered to {dest}." if weight else f"Delivery to {dest} completed.",
                    status_change)
+        elif new_status == "collected":
+            actual = transport.actual_quantity_kg
+            planned = weight
+            text_ = f"{fmt_kg(actual)} collected by {transport.buyer_name or 'the buyer'}"
+            if planned is not None and kg(actual) != kg(planned):
+                diff = kg(planned) - kg(actual)
+                text_ += (f" (planned {fmt_kg(planned)}; {fmt_kg(diff)} not collected, released back to available stock)"
+                          if diff > 0 else f" (planned {fmt_kg(planned)}; {fmt_kg(-diff)} more than planned)")
+            record(new_batch, "transport_collected", text_ + ".",
+                   {**status_change, "planned_kg": planned, "actual_kg": actual,
+                    "completed_at": transport.completed_at, "confirmed_by_id": transport.confirmed_by_id})
+        elif new_status == "ready":
+            record(new_batch, "transport_ready", f"{what} marked Ready for collection.", status_change)
         elif new_status == "cancelled":
             released = f"; {fmt_kg(weight)} released back to available stock" if weight else ""
-            record(new_batch, "transport_cancelled", f"Delivery to {dest} cancelled{released}.", status_change)
+            record(new_batch, "transport_cancelled", f"{what} cancelled{released}.", status_change)
         else:
             record(new_batch, "transport_status_changed",
-                   f"Delivery to {dest} changed from {_label(old_status)} to {_label(new_status)}.", status_change)
+                   f"{what} changed from {_label(old_status)} to {_label(new_status)}.", status_change)
 
     @staticmethod
     def log_transport_removed(db: Session, transport: Transport, actor_id: Optional[int]) -> None:
@@ -689,7 +809,10 @@ class BatchService:
         released = f"; {fmt_kg(weight)} released" if weight and transport.status in ACTIVE_TRANSPORT_STATUSES else ""
         BatchService.record_event(
             db, transport.harvest_id, "transport_removed",
-            f"{_label(transport.status)} delivery to {transport.destination} deleted{released}.",
+            f"{_label(transport.status)} "
+            + (f"pickup by {transport.buyer_name or 'buyer'}" if transport.arrangement_type == "buyer_pickup"
+               else f"delivery to {transport.destination}")
+            + f" deleted{released}.",
             actor_id, "transport", transport.id,
             {"destination": transport.destination, "cargo_weight_kg": weight, "status": transport.status},
         )
@@ -705,6 +828,9 @@ class BatchService:
             "classification": waste.classification,
             "disposal_method": waste.disposal_method,
             "waste_date": waste.waste_date,
+            "loss_cause": waste.loss_cause,
+            "handling_method": waste.handling_method,
+            "loss_stage": waste.loss_stage,
         }
 
     @staticmethod
@@ -717,7 +843,8 @@ class BatchService:
 
         def record(batch_id: int, event_type: str, description: str, extra: Optional[Dict] = None) -> None:
             metadata = {"waste_type": waste.waste_type, "quantity_kg": waste.quantity_kg,
-                        "classification": waste.classification}
+                        "classification": waste.classification, "loss_cause": waste.loss_cause,
+                        "loss_stage": waste.loss_stage}
             metadata.update(extra or {})
             BatchService.record_event(db, batch_id, event_type, description, actor_id, "waste", waste.id, metadata)
 
@@ -727,9 +854,14 @@ class BatchService:
                    {"moved_to_batch_id": new_batch})
 
         if new_batch and new_batch != old_batch:
+            stage = {"grading": "found at grading", "post_grading": "lost after grading, deducted as spoilage",
+                     "operational": "operational, no stock effect"}.get(waste.loss_stage)
+            cause = (waste.loss_cause or "").replace("_", " ")
+            details = [waste.classification] + [x for x in (cause and f"cause: {cause}", stage,
+                                                            waste.handling_method and waste.handling_method.replace("_", " "),
+                                                            not waste.handling_method and waste.disposal_method) if x]
             record(new_batch, "waste_recorded",
-                   f"{fmt_kg(waste.quantity_kg)} of {kind} waste recorded ({waste.classification}"
-                   + (f", {waste.disposal_method}" if waste.disposal_method else "") + ").")
+                   f"{fmt_kg(waste.quantity_kg)} of {kind} waste recorded ({', '.join(details)}).")
             return
 
         if not new_batch or not before:

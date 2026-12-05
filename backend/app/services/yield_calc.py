@@ -8,10 +8,16 @@ it from compute_yield(). Nothing else subtracts losses on its own.
 Quantity-accounting policy, all weights in kg rounded to 0.01 with Decimal:
 
   Grade-based batch: every harvested kg is in exactly one bucket at sorting
-    Harvested           = A + B + C + D + Non-marketable at sorting
-    Non-marketable at sorting = Harvested - sum of grades. The farmer weighs it
-                        at harvest; it is stored as part of rejected_kg and
-                        logged once in Waste Management.
+    Harvested           = AA + A + B + C + D + Non-marketable at sorting + Pending
+    Non-marketable at sorting = damaged / rejected kg the farmer weighs at
+                        harvest (Harvest.sorted_out_kg). It is stored as part
+                        of rejected_kg and is not subtracted anywhere else.
+                        Batches graded before it was stored explicitly have
+                        sorted_out_kg null; for them it is Harvested - grades
+                        and nothing is pending.
+    Pending             = Harvested - grades - Non-marketable at sorting: fruit
+                        not classified yet. It is neither marketable nor a loss,
+                        so it cannot be allocated to transport until graded.
     Graded marketable   = sum of the grades counted as marketable when graded
                         (by default every grade, D included)
     Excluded grades     = sum of any grades the farm policy excludes (none by default)
@@ -28,7 +34,8 @@ Quantity-accounting policy, all weights in kg rounded to 0.01 with Decimal:
   and ungraded batch (no grading yet)
     Marketable        = Harvested - Spoilage - Rejected   (unchanged formula)
 
-  Marketable yield %  = Marketable / Harvested x 100
+  Marketable yield %  = Marketable / Harvested x 100 (pending kg stay in the
+                        denominator, so a partly classified batch is not overstated)
   Grading yield %     = Graded marketable / Harvested x 100 (grade-based only)
 
 Whether a grade counts as marketable is stored on each grade row when the
@@ -44,8 +51,13 @@ KG = Decimal("0.01")
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 
-GRADES: Tuple[str, ...] = ("A", "B", "C", "D")
-DEFAULT_MARKETABLE_GRADES: Tuple[str, ...] = ("A", "B", "C", "D")
+# Seri Nenas Farm's five grades, best first, decided by the farmer mainly on fruit
+# size and weight. AA was added after the site visit; batches graded on A-D
+# before that have no AA row, and none is invented for them.
+GRADES: Tuple[str, ...] = ("AA", "A", "B", "C", "D")
+# Farm accounting policy: every grade, D included, is marketable. Unsellable fruit
+# is recorded as damaged / rejected, never inferred from a low grade.
+DEFAULT_MARKETABLE_GRADES: Tuple[str, ...] = ("AA", "A", "B", "C", "D")
 
 BASIS_GRADE = "grade_based"
 BASIS_LEGACY = "legacy"
@@ -64,7 +76,7 @@ def percent(part: Decimal, whole: Decimal) -> Decimal:
 
 
 def summary_grade(quantities: Dict[str, Decimal]) -> str:
-    """Overall grade label kept on the batch: the letter when one grade holds it all, otherwise "mixed" """
+    """Overall grade label kept on the batch: the grade when one grade holds it all, otherwise "mixed" """
     present = [g for g in GRADES if quantities.get(g, ZERO) > 0]
     if not present:
         return "ungraded"  # the whole batch was sorted out as non-marketable
@@ -85,14 +97,21 @@ def compute_yield(
     rejected,
     grade_rows: Optional[Iterable[Tuple[str, object, bool]]] = None,
     quality_grade: Optional[str] = None,
+    sorted_out=None,
 ) -> Dict:
     """
     Marketable quantity for one batch.
 
     grade_rows: (grade, quantity_kg, is_marketable) for each recorded grade, or
     None/empty when the batch has no grading breakdown.
+    sorted_out: non-marketable kg sorted out at harvest as stored on the batch,
+    or None for a batch graded before it was stored (then inferred, nothing pending).
     """
-    rows: List[Tuple[str, Decimal, bool]] = [(g, kg(q), bool(m)) for g, q, m in (grade_rows or [])]
+    # Best grade first (AA, A, B, C, D), not alphabetical, wherever the breakdown is shown
+    rows: List[Tuple[str, Decimal, bool]] = sorted(
+        ((g, kg(q), bool(m)) for g, q, m in (grade_rows or [])),
+        key=lambda r: GRADES.index(r[0]) if r[0] in GRADES else len(GRADES),
+    )
     harvested_kg = kg(harvested)
     spoilage_kg = kg(spoilage)
     rejected_kg = kg(rejected)
@@ -103,7 +122,11 @@ def compute_yield(
         graded_total = sum((q for _, q, _ in rows), ZERO)
         graded_marketable = sum((q for _, q, m in rows if m), ZERO)
         non_marketable = graded_total - graded_marketable
-        sorted_out = max(harvested_kg - graded_total, ZERO)
+        if sorted_out is None:
+            sorted_out = max(harvested_kg - graded_total, ZERO)
+        else:
+            sorted_out = min(kg(sorted_out), max(harvested_kg - graded_total, ZERO))
+        pending = max(harvested_kg - graded_total - sorted_out, ZERO)
         # The sorting-stage non-marketable kg is always part of the rejection
         rejected_kg = max(rejected_kg, sorted_out)
         rejected_after = rejected_kg - sorted_out
@@ -111,7 +134,7 @@ def compute_yield(
         marketable_grades = [g for g, _, m in rows if m]
     else:
         quantities = None
-        graded_total = graded_marketable = non_marketable = sorted_out = rejected_after = None
+        graded_total = graded_marketable = non_marketable = sorted_out = rejected_after = pending = None
         marketable = max(harvested_kg - spoilage_kg - rejected_kg, ZERO)
         marketable_grades = None
 
@@ -130,6 +153,8 @@ def compute_yield(
         "non_marketable": non_marketable,
         "rejected_at_sorting": sorted_out,
         "rejected_after_grading": rejected_after,
+        # Not classified yet (grade-based batches only)
+        "pending": pending,
         "grading_percent": percent(graded_marketable, harvested_kg) if rows else None,
         "marketable_grades": marketable_grades,
     }
@@ -145,7 +170,7 @@ def farm_yield(results: Iterable[Dict]) -> Dict:
     results: compute_yield() outputs
     """
     graded = {"batches": 0, "harvested": ZERO, "marketable": ZERO, "graded_marketable": ZERO,
-              "non_marketable": ZERO, "spoilage": ZERO, "rejected": ZERO}
+              "non_marketable": ZERO, "spoilage": ZERO, "rejected": ZERO, "pending": ZERO}
     by_grade = {g: ZERO for g in GRADES}
     excluded = {BASIS_LEGACY: [0, ZERO], BASIS_UNGRADED: [0, ZERO]}
 
@@ -161,8 +186,9 @@ def farm_yield(results: Iterable[Dict]) -> Dict:
         graded["non_marketable"] += r["non_marketable"]
         graded["spoilage"] += r["spoilage"]
         graded["rejected"] += r["rejected"]
+        graded["pending"] += r["pending"] or ZERO
         for g, q in r["grades"].items():
-            by_grade[g] += q
+            by_grade[g] = by_grade.get(g, ZERO) + q
 
     total = graded["harvested"]
     return {
@@ -173,6 +199,7 @@ def farm_yield(results: Iterable[Dict]) -> Dict:
         "non_marketable_kg": float(graded["non_marketable"]),
         "spoilage_kg": float(graded["spoilage"]),
         "rejected_kg": float(graded["rejected"]),
+        "pending_kg": float(graded["pending"]),
         "marketable_yield_percent": float(percent(graded["marketable"], total)) if total else None,
         "grading_yield_percent": float(percent(graded["graded_marketable"], total)) if total else None,
         "grade_kg": {g: float(q) for g, q in by_grade.items()},

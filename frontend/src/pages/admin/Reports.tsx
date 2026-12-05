@@ -98,7 +98,7 @@ export default function Reports() {
       <ModuleHeading module="post_harvest" />
 
       {/* Generate panel */}
-      <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5 mb-6">
+      <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 mb-6">
         <div className="flex items-center gap-2 mb-4">
           <FileText size={16} className="text-slate-600" />
           <h3 className="text-sm font-bold text-gray-900">{tr("Generate New Report")}</h3>
@@ -167,7 +167,7 @@ export default function Reports() {
         <button
           onClick={handleGenerate}
           disabled={generating}
-          className="flex items-center gap-2 bg-green-700 hover:bg-green-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
+          className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors disabled:opacity-60"
         >
           {generating ? (
             <><Clock size={15} className="animate-spin" /> {tr("Generating PDF...")}</>
@@ -178,7 +178,7 @@ export default function Reports() {
       </div>
 
       {/* Reports generated in this session */}
-      <div className="bg-white rounded-xl border border-gray-100 shadow-sm">
+      <div className="bg-white rounded-2xl border border-gray-100 shadow-sm">
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
           <h3 className="text-sm font-bold text-gray-900">{tr("Generated This Session")}</h3>
           <span className="text-xs text-gray-500">{reports.length} {tr("report")}{reports.length === 1 ? '' : 's'}</span>
@@ -191,7 +191,7 @@ export default function Reports() {
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
-                <tr className="text-[11px] text-gray-500 uppercase tracking-wide border-b border-gray-50">
+                <tr className="text-xs text-gray-700 uppercase tracking-wide border-b border-green-100 bg-green-50/60">
                   <th className="text-left px-5 py-3 font-semibold">{tr("Report")}</th>
                   <th className="text-left px-5 py-3 font-semibold hidden sm:table-cell">{tr("Period")}</th>
                   <th className="text-left px-5 py-3 font-semibold hidden md:table-cell">{tr("Generated")}</th>

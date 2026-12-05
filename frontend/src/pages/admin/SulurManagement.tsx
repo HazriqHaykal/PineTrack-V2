@@ -13,6 +13,7 @@ import {
   ICON_STROKE, Segmented, StatTile, WorkerPage, cardCls, inputCls, labelCls, primaryBtn, secondaryBtn,
 } from '../../components/worker/ui';
 import { authService } from '../../services/auth';
+import { useCreateFromQuery } from '../../hooks/useCreateFromQuery';
 
 const VARIETIES = ['MD2', 'Moris', 'Josapine', 'N36'] as const;
 
@@ -75,8 +76,8 @@ function Advice({ tone, title, children }: { tone: Tone; title: string; children
   );
 }
 
-// VITE_API_URL ends in /api (see .env.example); these calls add /api/sulur themselves
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/api\/?$/, '');
+// VITE_API_URL may or may not end in /api or a slash; these calls add /api/sulur themselves
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '').replace(/\/api$/, '');
 
 const LPNM_STANDARDS: Record<string, { density: number; npkPer1000: number; foliarPer1000: number; seedCost: number; nutCostPer1000: number; opCostHa: number; revenueHa: number }> = {
   MD2:      { density: 43500, npkPer1000: 45, foliarPer1000: 4.0, seedCost: 0.90, nutCostPer1000: 380, opCostHa: 5000, revenueHa: 60000 },
@@ -208,6 +209,8 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [moveModalBatch, setMoveModalBatch] = useState<any | null>(null);
+  // Dashboard quick action "New Sulur Batch" links here with ?new=1
+  useCreateFromQuery(() => setShowAddModal(true));
 
   const [newBatch, setNewBatch] = useState({
     variety: 'MD2',
@@ -484,7 +487,7 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
       ];
 
   // Shared PineTrack styles: admin uses the Dialog button styles, worker the worker/ui ones
-  const card    = isWorker ? cardCls : 'bg-white rounded-xl border border-gray-100 shadow-sm';
+  const card    = isWorker ? cardCls : 'bg-white rounded-2xl border border-gray-100 shadow-sm';
   const btnMain = isWorker ? primaryBtn : `inline-flex items-center justify-center gap-2 ${btnPrimary}`;
   const btnAlt  = isWorker ? secondaryBtn : `inline-flex items-center justify-center gap-2 ${btnSecondary}`;
   const curingCount = batches.length - readyBatchesCount;
@@ -537,9 +540,9 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {kpis.map(k => (
-                <div key={k.label} className="bg-white rounded-xl border border-gray-100 shadow-sm px-4 py-3">
+                <div key={k.label} className="bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-4">
                   <p className="text-xs text-gray-500 uppercase tracking-wide">{k.label}</p>
-                  <p className="text-xl font-bold text-gray-900 mt-0.5 tabular-nums">{k.value}</p>
+                  <p className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900 mt-1 tabular-nums">{k.value}</p>
                   <p className="text-[11px] text-gray-500 mt-0.5 truncate">{k.sub}</p>
                 </div>
               ))}
@@ -549,14 +552,14 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
           {/* Filters */}
           <div className="flex flex-col sm:flex-row sm:items-center gap-3">
             <div className="relative flex-1 sm:max-w-sm">
-              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+              <Search size={17} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 type="text"
                 placeholder={tr("Search batch or plot...")}
                 aria-label={tr("Search batch or plot...")}
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                className={`w-full ${isWorker ? 'h-11' : 'h-9'} pl-9 pr-4 text-sm bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500`}
+                className={`w-full ${isWorker ? 'h-11 rounded-lg' : 'h-10 rounded-xl shadow-sm'} pl-10 pr-4 text-sm bg-white border border-gray-200 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent`}
               />
             </div>
             <AppSelect size={isWorker ? 'md' : 'sm'} aria-label={tr("Filter by variety")} value={varietyFilter} onChange={setVarietyFilter}
@@ -691,7 +694,7 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] text-sm">
                 <thead>
-                  <tr className="border-b border-gray-100 bg-gray-50">
+                  <tr className="border-b border-green-100 bg-green-50/60">
                     {[
                       [tr("Date"), ''],
                       [tr("Batch Code"), ''],
@@ -700,21 +703,21 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
                       [tr("Target Plot / Destination"), ''],
                       [tr("Notes"), ''],
                     ].map(([h, cls]) => (
-                      <th key={h} className={`text-left px-4 py-3 text-xs text-gray-600 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>{h}</th>
+                      <th key={h} className={`text-left px-5 py-3.5 text-xs text-gray-700 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {visibleMovements.map(m => (
-                    <tr key={m.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50/70 transition-colors">
-                      <td className="px-4 py-3 text-gray-700 whitespace-nowrap tabular-nums">{m.movement_date}</td>
-                      <td className="px-4 py-3 font-bold text-gray-900 whitespace-nowrap tabular-nums">{m.batch_code}</td>
-                      <td className="px-4 py-3"><MoveBadge type={m.movement_type} /></td>
-                      <td className="px-4 py-3 text-right font-semibold text-gray-900 whitespace-nowrap tabular-nums">
+                    <tr key={m.id} className="border-b border-gray-100 last:border-0 hover:bg-green-50/30 transition-colors">
+                      <td className="px-5 py-4 text-gray-700 whitespace-nowrap tabular-nums">{m.movement_date}</td>
+                      <td className="px-5 py-4 font-bold text-gray-900 whitespace-nowrap tabular-nums">{m.batch_code}</td>
+                      <td className="px-5 py-4"><MoveBadge type={m.movement_type} /></td>
+                      <td className="px-5 py-4 text-right font-semibold text-gray-900 whitespace-nowrap tabular-nums">
                         {Number(m.quantity).toLocaleString()} {tr("sulur")}
                       </td>
-                      <td className="px-4 py-3 text-gray-700">{m.destination_or_plot || '-'}</td>
-                      <td className="px-4 py-3 text-gray-500">{m.remarks || '-'}</td>
+                      <td className="px-5 py-4 text-gray-700">{m.destination_or_plot || '-'}</td>
+                      <td className="px-5 py-4 text-gray-500">{m.remarks || '-'}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -84,12 +84,13 @@ def test_rules_fallback_without_key(env, monkeypatch):
     res = c.post("/api/ai/waste-analysis", headers=auth(admin), json={"waste_ids": [w.id]})
     assert res.status_code == 200, res.text
     item = res.json()["items"][0]
-    assert item["source"] == "rules" and item["route"] == "compost"
-    assert (item["value_low"], item["value_high"]) == (15.0, 25.0)   # 100 kg x RM 0.15-0.25
+    assert item["source"] == "rules" and item["route"] == "compost" and item["method"] == "composting"
+    # No rates configured by the farm: not estimated rather than guessed
+    assert item["valuation"]["estimated"] is False and item["valuation"]["net_benefit"] is None
     stored = c.get("/api/ai/waste-analysis", headers=auth(admin)).json()
     assert stored["agent_available"] is False
     assert [i["waste_id"] for i in stored["items"]] == [w.id] and stored["items"][0]["stale"] is False
-    assert {r["route"] for r in stored["rates"]} >= {"compost", "processing", "review"}
+    assert {r["method"] for r in stored["rates"]} == {"animal_feed", "composting", "processing", "safe_disposal", "other"}
 
 
 def test_gemini_answer_used_and_value_calculated(env, monkeypatch):
@@ -104,7 +105,14 @@ def test_gemini_answer_used_and_value_calculated(env, monkeypatch):
     }])
     item = c.post("/api/ai/waste-analysis", headers=auth(admin), json={"waste_ids": [w.id]}).json()["items"][0]
     assert item["source"] == "gemini" and item["action"] == "Sell to jam processor within 24 hours"
-    assert (item["value_low"], item["value_high"]) == (20.0, 40.0)   # 50 kg x RM 0.40-0.80, not 9999
+    assert item["valuation"]["estimated"] is False  # the model's 9999 is ignored, and no rates are set
+    # With the farm's own rates: 50 kg x (0.50 revenue + 0 savings - 0.10 handling) = RM 20, not 9999
+    res = c.put("/api/waste/rates", headers=auth(admin), json={"rates": {
+        "processing": {"revenue_per_kg": 0.5, "cost_per_kg": 0.1}}})
+    assert res.status_code == 200, res.text
+    item = c.get("/api/ai/waste-analysis", headers=auth(admin)).json()["items"][0]
+    assert item["valuation"] == {"method": "processing", "estimated": True, "revenue": 25.0, "savings": None,
+                                 "handling_cost": 5.0, "net_benefit": 20.0}
     prompt = calls[0]["contents"][0]["parts"][0]["text"]
     assert "soft but no mould" in prompt and "PT-W-001" in prompt and '"quality_grade": "C"' in prompt
 
@@ -132,7 +140,7 @@ def test_gemini_failure_uses_rules(env, monkeypatch):
     w = add_waste(db, admin, classification="non-recyclable")
     fake_gemini(monkeypatch, status_code=500)
     item = c.post("/api/ai/waste-analysis", headers=auth(admin), json={"waste_ids": [w.id]}).json()["items"][0]
-    assert item["source"] == "rules" and item["route"] == "dispose" and item["value_high"] == 0
+    assert item["source"] == "rules" and item["route"] == "dispose" and item["valuation"]["estimated"] is False
 
 
 def test_edit_marks_analysis_stale_but_disposal_change_does_not(env, monkeypatch):
@@ -140,7 +148,7 @@ def test_edit_marks_analysis_stale_but_disposal_change_does_not(env, monkeypatch
     c, db, admin = env["client"], env["db"], env["admin"]
     w = add_waste(db, admin, waste_type="other", quantity_kg=5)
     item = c.post("/api/ai/waste-analysis", headers=auth(admin), json={"waste_ids": [w.id]}).json()["items"][0]
-    assert item["route"] == "review" and item["value_low"] is None
+    assert item["route"] == "review" and item["valuation"]["estimated"] is False
 
     # Applying the recommendation as the disposal method keeps the analysis current
     c.put(f"/api/waste/{w.id}", headers=auth(admin), json={"disposal_method": "Manual review"})
@@ -148,7 +156,7 @@ def test_edit_marks_analysis_stale_but_disposal_change_does_not(env, monkeypatch
     # Changing the facts makes it outdated
     c.put(f"/api/waste/{w.id}", headers=auth(admin), json={"quantity_kg": 6})
     latest = c.get("/api/ai/waste-analysis", headers=auth(admin)).json()["items"][0]
-    assert latest["stale"] is True and latest["value_low"] is None
+    assert latest["stale"] is True and latest["valuation"]["estimated"] is False
 
 
 def test_worker_permissions(env, monkeypatch):

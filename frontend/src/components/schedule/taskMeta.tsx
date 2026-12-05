@@ -11,31 +11,34 @@ export interface TaskCategory {
   hint: string
 }
 
-/** Offered first when creating a task, in the order the work happens after harvest */
+/** Offered when creating a task, in the order the work happens after harvest */
 export const POST_HARVEST_CATEGORIES: TaskCategory[] = [
-  { value: 'inspection',            label: tr("Quality Inspection"),    hint: tr("Check fruit condition. Grades are recorded manually.") },
-  { value: 'sorting_grading',       label: tr("Sorting and Grading"),   hint: tr("Separate fruit by size and grade.") },
-  { value: 'packaging',             label: tr("Packaging"),             hint: tr("Pack graded fruit for dispatch.") },
-  { value: 'transport_preparation', label: tr("Transport Preparation"), hint: tr("Stage and load cargo for a delivery.") },
-  { value: 'transport',             label: tr("Delivery"),              hint: tr("Drive or accompany a delivery.") },
-  { value: 'waste_handling',        label: tr("Waste Handling"),        hint: tr("Collect, classify and dispose of waste.") },
+  { value: 'harvest',               label: tr("Harvest Coordination"),      hint: tr("Coordinate picking and handover to post-harvest.") },
+  { value: 'inspection',            label: tr("Quality Inspection"),        hint: tr("Check fruit condition. Grades are recorded manually.") },
+  { value: 'sorting_grading',       label: tr("Sorting & Grading"),         hint: tr("Separate fruit by size and grade. The farmer still records the grades.") },
+  { value: 'packaging',             label: tr("Packing"),                   hint: tr("Pack graded fruit for dispatch.") },
+  { value: 'pickup_preparation',    label: tr("Buyer Pickup Preparation"),  hint: tr("Get fruit ready for a buyer collecting at the farm.") },
+  { value: 'transport_preparation', label: tr("Farm Delivery Preparation"), hint: tr("Stage and load cargo for a farm delivery.") },
+  { value: 'waste_handling',        label: tr("Waste Handling"),            hint: tr("Collect, classify and dispose of waste.") },
+  { value: 'other',                 label: tr("Other Post-Harvest Task"),   hint: tr("Post-harvest work not covered above.") },
 ]
 
-/** Still valid for coordination and for historical tasks */
-export const SUPPORTING_CATEGORIES: TaskCategory[] = [
-  { value: 'harvest', label: tr("Harvest Coordination"), hint: tr("Coordinate picking and handover to post-harvest.") },
-  { value: 'other',   label: tr("Other"),                hint: tr("Anything not covered above.") },
-]
+/** No longer offered as separate groups; kept so older imports keep compiling */
+export const SUPPORTING_CATEGORIES: TaskCategory[] = []
 
 /** Kept only so old records display and can still be edited; never offered for new tasks */
 export const LEGACY_CATEGORIES: TaskCategory[] = [
+  { value: 'transport',   label: tr("Delivery (legacy)"),    hint: tr("Driving a delivery, from before arrangement types.") },
   { value: 'maintenance', label: tr("Maintenance (legacy)"), hint: tr("General farm maintenance, from before post-harvest categories.") },
 ]
 
-const ALL = [...POST_HARVEST_CATEGORIES, ...SUPPORTING_CATEGORIES, ...LEGACY_CATEGORIES]
+const ALL = [...POST_HARVEST_CATEGORIES, ...LEGACY_CATEGORIES]
 
 export const taskLabel = (type: string) =>
   ALL.find((c) => c.value === type)?.label ?? trEnum(type).replace(/\b\w/g, (m) => m.toUpperCase())
+
+/** The task's own title, or its category for tasks created before titles existed */
+export const taskTitle = (t: Pick<Schedule, 'title' | 'task_type'>) => t.title?.trim() || taskLabel(t.task_type)
 
 // ── Status & priority ────────────────────────────────────────────────────────
 
@@ -103,9 +106,12 @@ export function addDays(iso: string, days: number): string {
 
 export const isOpen = (t: Pick<Schedule, 'status'>) => t.status === 'pending' || t.status === 'in_progress'
 
-/** Same rule as the backend dashboard alert: still open and dated before today */
-export const isOverdue = (t: Pick<Schedule, 'status' | 'assigned_date'>, today: string) =>
-  isOpen(t) && t.assigned_date < today
+/**
+ * The server decides (Asia/Kuala_Lumpur, honouring a complete-by time). The
+ * date-only fallback is used only for data that lacks the server flag.
+ */
+export const isOverdue = (t: Pick<Schedule, 'status' | 'assigned_date' | 'is_overdue'>, today: string) =>
+  t.is_overdue ?? (isOpen(t) && t.assigned_date < today)
 
 export function formatDay(iso: string, opts: Intl.DateTimeFormatOptions = { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) {
   const [y, m, d] = iso.split('-').map(Number)
@@ -125,6 +131,7 @@ export const byDateTime = (a: Schedule, b: Schedule) =>
 export interface TaskFilters {
   status: 'all' | TaskStatus
   category: string
+  priority: string
   worker: string
   from: string
   to: string
@@ -134,5 +141,6 @@ export interface TaskFilters {
 export const matchesFilters = (t: Schedule, f: TaskFilters, withDates = true) =>
   (f.status === 'all' || t.status === f.status)
   && (f.category === 'all' || t.task_type === f.category)
+  && (f.priority === 'all' || (t.priority ?? 'medium') === f.priority)
   && (f.worker === 'all' || String(t.worker_id) === f.worker)
   && (!withDates || ((!f.from || t.assigned_date >= f.from) && (!f.to || t.assigned_date <= f.to)))

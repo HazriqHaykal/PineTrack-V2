@@ -755,36 +755,57 @@ Get AI model performance metrics
 Deterministic planning estimates (FR12). Nothing is stored and no farm records change.
 Calculated only in `app/services/planner_service.py`; no AI is used.
 
-### POST /planner/calculate
+### POST /planner/calculate (calculation_version `fr12-v2`)
 ```json
 {
   "mode": "target_profit",
   "target_profit": 10000,
   "selling_price_per_kg": 3.5,
   "variable_cost_per_kg": 1.5,
-  "fixed_cost": 2000,
   "marketable_yield_percent": 80,
-  "productivity_kg_per_ha": 40000
+  "productivity_kg_per_ha": 40000,
+  "labour_cost": 0.5, "labour_basis": "per_marketable_kg",
+  "fertiliser_cost": 800, "fertiliser_basis": "per_hectare",
+  "land_rental_per_ha": 1200,
+  "fixed_cost": 2000
 }
 ```
 For `"mode": "forecast"`, send exactly one of `planned_harvest_kg` or `land_area_ha` instead of `target_profit`.
-The prices and costs above are example inputs only, not market rates.
+The figures above are example inputs only, not market rates or farm costs.
 
-**Response (200):** `harvest_kg`, `marketable_kg`, `land_ha`, `revenue`, `variable_cost`, `fixed_cost`,
-`total_cost`, `profit`, `profit_margin_percent` (null when revenue is 0), `break_even_marketable_kg`,
-`assumptions`, `steps` (each formula with the figures used), `notes`, `disclaimer`, `calculation_version`.
+Optional expenses (blank = not included; each expense is entered once, in one unit):
+- `labour_cost` with `labour_basis`: `per_marketable_kg` (default), `per_hectare`, `per_worker_day`
+  (needs `labour_worker_days`) or `per_cycle`
+- `fertiliser_cost` with `fertiliser_basis`: `per_hectare` (default) or `per_cycle`
+- `land_rental_per_ha` (RM per ha per cycle); `fixed_cost` = other fixed operational costs per cycle
+- `variable_cost_per_kg` must exclude labour entered separately
 
-Formulas (variable cost is per **marketable** kg):
-- Marketable kg = Harvest kg × yield rate; Revenue = Marketable kg × price
-- Total cost = Fixed + Marketable kg × variable cost; Profit = Revenue − Total cost
-- Required marketable kg = (Target + Fixed) / (Price − Variable cost); Required harvest = Required marketable / yield rate
-- Land (ha) = Harvest kg / productivity; Margin % = Profit / Revenue × 100
+Optional `grade_pricing` (then `selling_price_per_kg` may be omitted):
+`{"prices": {"AA": 5, "A": 4, ...}, "mix_source": "manual", "mix_percent": {"AA": 10, "A": 30, ...}}`.
+Manual shares must add up to 100%. `"mix_source": "historical"` uses the recorded FR08 grade mix
+(last 12 months, at least 3 graded batches) or returns 400. Only grades with a share need a price.
+
+**Response (200):** `harvest_kg`, `required_harvest_exact_kg` (target mode), `marketable_kg`, `land_ha`,
+`revenue`, `variable_cost`, `labour_cost`, `fertiliser_cost`, `land_rental_cost`, `fixed_cost` (other fixed),
+`per_kg_cost`, `area_cost`, `fixed_costs_total`, `total_cost`, `profit`, `profit_margin_percent`,
+`contribution_per_kg`, `contribution_per_harvested_kg`, `break_even_harvest_kg`, `break_even_marketable_kg`,
+`break_even_land_ha`, `price_basis`, `effective_price_per_kg`, `grade_revenue`, `grade_mix_source`,
+`grade_mix_history`, `cost_breakdown`, `assumptions`, `steps`, `notes`, `disclaimer`, `calculation_version`.
+
+Formulas (H harvest kg, M yield rate, P price, V variable/kg, L labour/kg, Y kg/ha, F fertiliser/ha, R rental/ha, C other fixed):
+- Marketable = H × M; Land = H / Y; Revenue = H × M × P (or Σ marketable × share × grade price)
+- Total costs = H × M × (V + L) + (H / Y) × (F + R) + C; Profit = Revenue − Total costs
+- Contribution per harvested kg = M × (P − V − L) − (F + R) / Y
+- Required harvest = (T + C) / contribution, rounded **up to whole kg**; all figures then use that harvest
+- Break-even harvest = C / contribution (null when contribution ≤ 0)
+- Labour per ha joins F + R; labour per worker-day (rate × days), per cycle, and fertiliser per cycle join C
 
 Decimal arithmetic; money and percentages rounded to 0.01 (half up), kg to 0.01, ha to 0.001.
-In target mode, quantities and land are rounded **up** so the target is still met.
+Required land and break-even quantities are rounded up.
 
-**Errors:** 422 for missing or out-of-range inputs; 400 when the selling price is not above the
-variable cost in target-profit mode (no harvest quantity can reach the target).
+**Errors:** 422 for missing or out-of-range inputs (including grade shares not adding up to 100%);
+400 when a target cannot be reached (price not above variable cost plus labour per kg, or area costs
+exceeding the contribution), or when the recorded grade mix is requested but not sufficient.
 
 ### POST /planner/compare
 `{"scenarios": [{"label": "Conservative", "inputs": {...}}, ...]}` (1–5). Each item returns
@@ -799,7 +820,8 @@ adjustment `rules`. Expected is the input unchanged. The others are fixed, hypot
 |---|---|---|
 | Selling price | −10% | +10% |
 | Variable cost per marketable kg | +10% | −10% |
-| Fixed cost | +10% | −10% |
+| Labour, fertiliser, land rental (only if entered) | +10% | −10% |
+| Other fixed costs | +10% | −10% |
 | Marketable yield | −5 percentage points (min 1%) | +5 percentage points (max 100%) |
 | Productivity | −10% | +10% |
 
@@ -809,6 +831,8 @@ The target profit, planned harvest or land area is the same in every scenario.
 Quantity-weighted marketable yield (total marketable kg / total harvested kg) over batches in the
 period with recorded grade quantities. Legacy and ungraded batches are excluded and counted.
 `available` is false (and the yield null) when fewer than 3 graded batches exist.
+Also returns `grade_mix_percent` (share of classified kg per grade AA–D; null unless `grade_mix_available`),
+`grade_kg` and `pending_kg` (left out of the mix).
 
 ---
 

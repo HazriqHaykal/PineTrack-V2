@@ -11,7 +11,11 @@ import {
   WasteStats,
   WasteAnalysis,
   WasteAnalysisList,
+  HandlingSuggestion,
+  HandlingMethod,
+  WasteRate,
   Schedule,
+  TaskProgress,
   AIHarvestPrediction,
   AIWastePrediction,
   AIMetrics,
@@ -24,6 +28,7 @@ import {
   AIRecommendations,
   AnalysisScope,
   SulurAnalytics,
+  SulurMovement,
   AnalyticsOverview,
   AppSettings,
   BatchDetails,
@@ -45,19 +50,29 @@ export interface HarvestCreateInput {
   quantity_kg: number
   /** Grading breakdown in kg; leave out for a batch not graded yet */
   grades?: GradeQuantities
-  /** Unsellable kg sorted out at harvest; part of quantity_kg, logged in Waste Management */
+  /** Damaged / rejected kg sorted out at harvest; part of quantity_kg */
   non_marketable_kg?: number
   non_marketable_reason?: string
+  /** Create the Waste Management record for the rejected kg (default true) */
+  log_rejected_as_waste?: boolean
   ripeness_level?: number
+  maturity_index?: string | null
+  hormone_application_date?: string | null
+  brix?: number | null
   notes?: string
 }
 
 export interface HarvestUpdateInput {
   grades?: GradeQuantities
-  /** Sent with grades: grades + this = harvested */
+  /** Sent with grades: grades + this + pending = harvested */
   non_marketable_kg?: number
   non_marketable_reason?: string
+  log_rejected_as_waste?: boolean
   ripeness_level?: number
+  /** null clears a measurement; leaving it out keeps it */
+  maturity_index?: string | null
+  hormone_application_date?: string | null
+  brix?: number | null
   harvest_status?: Harvest['harvest_status']
   spoilage_kg?: number
   /** Total rejection: non-marketable at sorting plus anything rejected after grading */
@@ -65,7 +80,13 @@ export interface HarvestUpdateInput {
   notes?: string
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api'
+// The backend serves every route under /api. Accept VITE_API_URL with or without
+// the /api suffix and trailing slash, so "https://host", "https://host/" and
+// "https://host/api" all resolve to "https://host/api".
+const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://localhost:8000')
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '')
+const API_BASE_URL = `${API_ORIGIN}/api`
 
 class APIClient {
   private client: AxiosInstance
@@ -252,6 +273,22 @@ class APIClient {
     await this.client.delete(`/waste/${id}`)
   }
 
+  /** Rule-based handling suggestion and safety restrictions for the waste form (no AI call) */
+  async getHandlingSuggestion(params: { waste_type: string; loss_cause?: string; classification?: string; notes?: string }): Promise<HandlingSuggestion> {
+    const res = await this.client.get('/waste/handling-suggestion', { params })
+    return res.data
+  }
+
+  async getWasteRates(): Promise<{ rates: Record<HandlingMethod, WasteRate>; labels: Record<HandlingMethod, string> }> {
+    const res = await this.client.get('/waste/rates')
+    return res.data
+  }
+
+  async updateWasteRates(rates: Partial<Record<HandlingMethod, WasteRate>>): Promise<{ rates: Record<HandlingMethod, WasteRate> }> {
+    const res = await this.client.put('/waste/rates', { rates })
+    return res.data
+  }
+
   async getWasteAnalyses(): Promise<WasteAnalysisList> {
     const res = await this.client.get('/ai/waste-analysis')
     return res.data
@@ -298,8 +335,35 @@ class APIClient {
     return res.data
   }
 
+  /** Worker progress; the server records the time */
+  async startTask(id: number): Promise<Schedule> {
+    const res = await this.client.post(`/schedule/${id}/start`)
+    return res.data
+  }
+
+  async completeTask(id: number, notes?: string): Promise<Schedule> {
+    const res = await this.client.post(`/schedule/${id}/complete`, { notes: notes || null })
+    return res.data
+  }
+
+  async reassignTask(id: number, workerId: number): Promise<Schedule> {
+    const res = await this.client.post(`/schedule/${id}/assign`, null, { params: { worker_id: workerId } })
+    return res.data
+  }
+
+  async getTaskProgress(period: TaskProgress['period']): Promise<TaskProgress> {
+    const res = await this.client.get('/schedule/stats/progress', { params: { period } })
+    return res.data
+  }
+
   async updateTransportStatus(id: number, status: Transport['status']): Promise<Transport> {
     const res = await this.client.patch(`/transport/${id}/status`, null, { params: { new_status: status } })
+    return res.data
+  }
+
+  /** Record a buyer collection: actual quantity, when it happened and optional notes */
+  async confirmCollection(id: number, data: { actual_quantity_kg: number; collected_at?: string; notes?: string }): Promise<Transport> {
+    const res = await this.client.post(`/transport/${id}/confirm-collection`, data)
     return res.data
   }
 
@@ -346,6 +410,12 @@ class APIClient {
   // ── Analytics & settings ──────────────────────────────────────────────
   async getSulurAnalytics(months = 6): Promise<SulurAnalytics> {
     const res = await this.client.get('/analytics/sulur', { params: { months } })
+    return res.data
+  }
+
+  /** Latest Sulur stock movements, newest first */
+  async listSulurMovements(limit = 5): Promise<SulurMovement[]> {
+    const res = await this.client.get('/sulur/movements', { params: { limit } })
     return res.data
   }
 

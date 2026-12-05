@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS harvest (
     quantity_kg FLOAT NOT NULL CHECK (quantity_kg > 0),
     quality_grade VARCHAR(20),
     ripeness_level FLOAT CHECK (ripeness_level IS NULL OR (ripeness_level >= 0 AND ripeness_level <= 10)),
+    maturity_index VARCHAR(20),
+    hormone_application_date DATE,
+    brix FLOAT,
+    sorted_out_kg FLOAT,
     harvest_status VARCHAR(20) NOT NULL DEFAULT 'pending',
     spoilage_kg FLOAT NOT NULL DEFAULT 0 CHECK (spoilage_kg >= 0),
     rejected_kg FLOAT NOT NULL DEFAULT 0 CHECK (rejected_kg >= 0),
@@ -55,8 +59,15 @@ CREATE TABLE IF NOT EXISTS transport (
     scheduled_date DATE NOT NULL,
     actual_delivery DATE,
     cargo_weight_kg FLOAT CHECK (cargo_weight_kg IS NULL OR cargo_weight_kg > 0),
-    status VARCHAR(20) DEFAULT 'pending',
+    status VARCHAR(20) DEFAULT 'pending',  -- pending, ready, collected / pending, in_transit, delivered / cancelled
     notes TEXT,
+    arrangement_type VARCHAR(20),          -- buyer_pickup, farm_delivery (NULL: unclassified history)
+    buyer_name VARCHAR(120),
+    buyer_contact VARCHAR(60),
+    actual_quantity_kg FLOAT,              -- quantity the buyer actually collected
+    completed_at TIMESTAMP WITH TIME ZONE,
+    confirmed_by_id INTEGER REFERENCES users(id),
+    confirmation_notes TEXT,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -69,8 +80,17 @@ CREATE TABLE IF NOT EXISTS schedules (
     assigned_date DATE NOT NULL,
     scheduled_time TIME,
     priority VARCHAR(20) DEFAULT 'medium',
-    status VARCHAR(20) DEFAULT 'pending',
+    status VARCHAR(20) DEFAULT 'pending',     -- pending, in_progress, completed, cancelled
     details TEXT,
+    title VARCHAR(150),
+    due_time TIME,                            -- optional "complete by" on the scheduled date
+    harvest_id INTEGER REFERENCES harvest(id),
+    transport_id INTEGER REFERENCES transport(id),
+    created_by_id INTEGER REFERENCES users(id),
+    started_at TIMESTAMP WITH TIME ZONE,
+    completed_at TIMESTAMP WITH TIME ZONE,
+    completed_by_id INTEGER REFERENCES users(id),
+    completion_notes TEXT,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -84,8 +104,11 @@ CREATE TABLE IF NOT EXISTS waste (
     quantity_kg FLOAT NOT NULL CHECK (quantity_kg > 0),
     waste_date DATE NOT NULL,
     classification VARCHAR(30) NOT NULL DEFAULT 'compostable',
-    disposal_method VARCHAR(100),
+    disposal_method VARCHAR(100),         -- free text, kept on older records
     notes TEXT,
+    loss_cause VARCHAR(30),               -- rodent_attack, other_pest, physical_damage, overripening, disease_decay, handling_damage, other_unknown
+    handling_method VARCHAR(30),          -- animal_feed, composting, processing, safe_disposal, other
+    loss_stage VARCHAR(20),               -- grading, post_grading (recorded as batch spoilage), operational; NULL on older records
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -129,7 +152,7 @@ CREATE TABLE IF NOT EXISTS marketability_policies (
 CREATE TABLE IF NOT EXISTS harvest_grades (
     id SERIAL PRIMARY KEY,
     harvest_id INTEGER NOT NULL REFERENCES harvest(id) ON DELETE CASCADE,
-    grade VARCHAR(1) NOT NULL,
+    grade VARCHAR(2) NOT NULL,
     quantity_kg FLOAT NOT NULL,
     is_marketable BOOLEAN NOT NULL,
     policy_id INTEGER REFERENCES marketability_policies(id),
@@ -137,7 +160,7 @@ CREATE TABLE IF NOT EXISTS harvest_grades (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_harvest_grades_harvest_grade UNIQUE (harvest_id, grade),
     CONSTRAINT ck_harvest_grades_quantity_nonnegative CHECK (quantity_kg >= 0),
-    CONSTRAINT ck_harvest_grades_grade CHECK (grade IN ('A', 'B', 'C', 'D'))
+    CONSTRAINT ck_harvest_grades_grade CHECK (grade IN ('AA', 'A', 'B', 'C', 'D'))
 );
 
 -- Indexes for better query performance

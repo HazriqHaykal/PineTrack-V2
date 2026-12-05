@@ -26,7 +26,7 @@ class User(Base):
     
     harvests = relationship("Harvest", back_populates="user")
     transports = relationship("Transport", back_populates="user", foreign_keys="Transport.user_id")
-    schedules = relationship("Schedule", back_populates="user")
+    schedules = relationship("Schedule", back_populates="user", foreign_keys="Schedule.worker_id")
     waste_records = relationship("Waste", back_populates="user")
     ai_logs = relationship("AILog", back_populates="user")
 
@@ -40,8 +40,16 @@ class Harvest(Base):
     field_name = Column(String(100), nullable=False)
     harvest_date = Column(Date, nullable=False)
     quantity_kg = Column(Float, nullable=False)
-    quality_grade = Column(String(20), nullable=True)  # A, B, C, etc.
-    ripeness_level = Column(Float, nullable=True)  # 0-10 scale
+    quality_grade = Column(String(20), nullable=True)  # AA, A, B, C, D, mixed or ungraded
+    ripeness_level = Column(Float, nullable=True)  # legacy 0-10 scale, kept for older records
+    # Optional quality measurements (farm site visit). Recorded only, never used
+    # to grade fruit or to generate harvest recommendations.
+    maturity_index = Column(String(20), nullable=True)  # the farm's own maturity-index value, as recorded
+    hormone_application_date = Column(Date, nullable=True)  # flowering hormone applied to the block
+    brix = Column(Float, nullable=True)  # soluble solids, degrees Brix
+    # Damaged / rejected kg sorted out at grading. Null for batches graded before
+    # partial classification existed: their grades plus this always made the total.
+    sorted_out_kg = Column(Float, nullable=True)
     harvest_status = Column(String(20), nullable=False, default="pending")  # pending, graded, processed, rejected
     spoilage_kg = Column(Float, nullable=False, default=0)
     rejected_kg = Column(Float, nullable=False, default=0)
@@ -73,6 +81,7 @@ class Harvest(Base):
             self.quantity_kg, self.spoilage_kg, self.rejected_kg,
             [(g.grade, g.quantity_kg, g.is_marketable) for g in self.grades],
             self.quality_grade,
+            self.sorted_out_kg,
         )
 
     @property
@@ -127,6 +136,11 @@ class Harvest(Base):
         return float(value) if value is not None else None
 
     @property
+    def pending_classification_kg(self):
+        value = self.yield_breakdown["pending"]
+        return float(value) if value is not None else None
+
+    @property
     def rejected_after_grading_kg(self):
         value = self.yield_breakdown["rejected_after_grading"]
         return float(value) if value is not None else None
@@ -153,12 +167,12 @@ class HarvestGrade(Base):
     __table_args__ = (
         UniqueConstraint("harvest_id", "grade", name="uq_harvest_grades_harvest_grade"),
         CheckConstraint("quantity_kg >= 0", name="ck_harvest_grades_quantity_nonnegative"),
-        CheckConstraint("grade IN ('A', 'B', 'C', 'D')", name="ck_harvest_grades_grade"),
+        CheckConstraint("grade IN ('AA', 'A', 'B', 'C', 'D')", name="ck_harvest_grades_grade"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
     harvest_id = Column(Integer, ForeignKey("harvest.id", ondelete="CASCADE"), nullable=False, index=True)
-    grade = Column(String(1), nullable=False)
+    grade = Column(String(2), nullable=False)
     quantity_kg = Column(Float, nullable=False)
     is_marketable = Column(Boolean, nullable=False)
     policy_id = Column(Integer, ForeignKey("marketability_policies.id"), nullable=True)
@@ -176,7 +190,7 @@ class MarketabilityPolicy(Base):
     __tablename__ = "marketability_policies"
 
     id = Column(Integer, primary_key=True, index=True)
-    marketable_grades = Column(String(20), nullable=False)  # comma separated, e.g. "A,B,C"
+    marketable_grades = Column(String(20), nullable=False)  # comma separated, e.g. "AA,A,B,C,D"
     note = Column(Text, nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -189,9 +203,20 @@ class MarketabilityPolicy(Base):
 
 
 class Transport(Base):
+    """
+    An outgoing arrangement for harvest stock. Two kinds (arrangement_type):
+
+      buyer_pickup   the buyer collects at the farm: pending (Scheduled) -> ready
+                     (optional) -> collected, or cancelled before collection
+      farm_delivery  the farm delivers: pending (Scheduled) -> in_transit -> delivered
+
+    arrangement_type is null only for a historical record whose data could not
+    be classified; it keeps the delivery statuses it already had.
+    """
     __tablename__ = "transport"
 
     id = Column(Integer, primary_key=True, index=True)
+    arrangement_type = Column(String(20), nullable=True)  # buyer_pickup, farm_delivery
     harvest_id = Column(Integer, ForeignKey("harvest.id"), nullable=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     driver_id = Column(Integer, ForeignKey("users.id"), nullable=True)  # worker assigned to deliver
@@ -201,41 +226,127 @@ class Transport(Base):
     scheduled_date = Column(Date, nullable=False)
     actual_delivery = Column(Date, nullable=True)
     cargo_weight_kg = Column(Float, nullable=True)
-    status = Column(String(20), default="pending")  # pending, in_transit, delivered, cancelled
+    # pending, ready, collected (pickup) / pending, in_transit, delivered (delivery) / cancelled
+    status = Column(String(20), default="pending")
     notes = Column(Text, nullable=True)
+    # Buyer pickup: who collects. cargo_weight_kg is the planned quantity.
+    buyer_name = Column(String(120), nullable=True)
+    buyer_contact = Column(String(60), nullable=True)
+    # Completion, recorded by the farm user who confirmed it (buyers have no accounts)
+    actual_quantity_kg = Column(Float, nullable=True)  # quantity actually collected
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    confirmed_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    confirmation_notes = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     harvest = relationship("Harvest", back_populates="transports")
     user = relationship("User", back_populates="transports", foreign_keys=[user_id])
     driver = relationship("User", foreign_keys=[driver_id])
+    confirmed_by = relationship("User", foreign_keys=[confirmed_by_id])
 
     @property
     def batch_number(self):
         return self.harvest.batch_number if self.harvest else None
 
+    @property
+    def is_pickup(self) -> bool:
+        return self.arrangement_type == "buyer_pickup"
+
+    @property
+    def confirmed_by_name(self):
+        user = self.confirmed_by
+        return (user.full_name or user.username) if user else None
+
+    @property
+    def fulfilled_kg(self):
+        """Stock that has left the batch: the collected quantity, or the delivered cargo"""
+        if self.status == "collected":
+            return self.actual_quantity_kg
+        if self.status == "delivered":
+            return self.cargo_weight_kg
+        return None
+
 
 class Schedule(Base):
+    """
+    A post-harvest task assigned to a worker: admin assigns, the worker reports
+    progress (pending -> in_progress -> completed, or straight to completed),
+    the admin monitors. Linked batch and transport records are references only;
+    finishing a task never changes them.
+    """
     __tablename__ = "schedules"
 
     id = Column(Integer, primary_key=True, index=True)
     worker_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    task_type = Column(String(50), nullable=False)  # harvest, transport, inspection, maintenance, other
+    task_type = Column(String(50), nullable=False)  # see ScheduleService.TASK_TYPES
+    title = Column(String(150), nullable=True)  # null on tasks created before titles existed
     assigned_date = Column(Date, nullable=False)
     scheduled_time = Column(Time, nullable=True)
+    # Optional "complete by" time on the scheduled date; without it a task is due by the end of that day
+    due_time = Column(Time, nullable=True)
     priority = Column(String(20), default="medium")  # low, medium, high
     status = Column(String(20), default="pending")  # pending, in_progress, completed, cancelled
     details = Column(Text, nullable=True)
+    harvest_id = Column(Integer, ForeignKey("harvest.id"), nullable=True)
+    transport_id = Column(Integer, ForeignKey("transport.id"), nullable=True)
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # Server time, set once by the transition that reaches the status; null on older tasks
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    completed_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    completion_notes = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
-    user = relationship("User", back_populates="schedules")
+    user = relationship("User", back_populates="schedules", foreign_keys=[worker_id])
+    harvest = relationship("Harvest")
+    transport = relationship("Transport")
+    created_by = relationship("User", foreign_keys=[created_by_id])
+    completed_by = relationship("User", foreign_keys=[completed_by_id])
 
     @property
     def worker_name(self):
         if not self.user:
             return None
         return self.user.full_name or self.user.username
+
+    @property
+    def worker_active(self) -> bool:
+        return bool(self.user and self.user.is_active)
+
+    @property
+    def batch_number(self):
+        return self.harvest.batch_number if self.harvest else None
+
+    @property
+    def transport_label(self):
+        t = self.transport
+        if not t:
+            return None
+        if t.arrangement_type == "buyer_pickup":
+            return f"Pickup by {t.buyer_name or 'buyer'}"
+        return f"Delivery to {t.destination}"
+
+    @property
+    def transport_arrangement_type(self):
+        return self.transport.arrangement_type if self.transport else None
+
+    @property
+    def created_by_name(self):
+        u = self.created_by
+        return (u.full_name or u.username) if u else None
+
+    @property
+    def completed_by_name(self):
+        u = self.completed_by
+        return (u.full_name or u.username) if u else None
+
+    @property
+    def is_overdue(self) -> bool:
+        # Imported here: the service module imports these models
+        from app.services.schedule_service import is_overdue
+        return is_overdue(self)
 
 
 class Waste(Base):
@@ -248,8 +359,13 @@ class Waste(Base):
     quantity_kg = Column(Float, nullable=False)
     waste_date = Column(Date, nullable=False)
     classification = Column(String(30), nullable=False, default="compostable")  # compostable, recyclable, non-recyclable
-    disposal_method = Column(String(100), nullable=True)
+    disposal_method = Column(String(100), nullable=True)  # free text on older records
     notes = Column(Text, nullable=True)
+    # Phase 4 (all optional, null on older records): why it was lost, what was done
+    # with it, and when it arose, which decides its effect on batch stock
+    loss_cause = Column(String(30), nullable=True)       # see waste_rules.LOSS_CAUSES
+    handling_method = Column(String(30), nullable=True)  # see waste_rules.HANDLING_METHODS
+    loss_stage = Column(String(20), nullable=True)       # grading, post_grading, operational
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

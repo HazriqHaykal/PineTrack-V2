@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from datetime import date
 from app.config import get_db
 from app.middleware.rbac import get_current_user, require_admin, require_worker
-from app.schemas import ScheduleCreate, ScheduleUpdate, ScheduleResponse, ScheduleListResponse
+from app.schemas import ScheduleCreate, ScheduleUpdate, ScheduleResponse, ScheduleListResponse, TaskCompletion
 from app.services.schedule_service import ScheduleService
 
 router = APIRouter()
@@ -15,6 +15,26 @@ router = APIRouter()
 
 def _serialize(schedules) -> list:
     return [ScheduleResponse.model_validate(s).model_dump(mode="json") for s in schedules]
+
+
+def _own_task(db: Session, schedule_id: int, current_user: dict):
+    """Load a task the current user may report progress on: admins any, workers only their own"""
+    schedule = ScheduleService.get_schedule_by_id(db, schedule_id)
+    if not schedule:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
+    if current_user.get("role") != "admin" and schedule.worker_id != current_user.get("user_id"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only update your assigned tasks")
+    return schedule
+
+
+def _progress(db: Session, schedule_id: int, new_status: str, current_user: dict, notes=None):
+    _own_task(db, schedule_id, current_user)
+    try:
+        return ScheduleService.change_status(
+            db, schedule_id, new_status, current_user.get("user_id"), current_user.get("role") == "admin", notes,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("", response_model=ScheduleResponse, status_code=status.HTTP_201_CREATED)
@@ -26,13 +46,14 @@ def create_schedule(
     """
     Create a new schedule/task (admin only)
 
-    - **worker_id**: Worker the task is assigned to
-    - **task_type**: inspection, sorting_grading, packaging, transport_preparation, transport (delivery),
-      waste_handling, harvest, other (maintenance is accepted for older tasks)
-    - **assigned_date**: Date of task
-    - **scheduled_time**: Optional time of task
+    - **worker_id**: Active worker the task is assigned to
+    - **title**: Short task title
+    - **task_type**: harvest, inspection, sorting_grading, packaging, pickup_preparation,
+      transport_preparation (farm delivery), waste_handling, other
+    - **assigned_date**: Scheduled date; **scheduled_time** and **due_time** (complete by) are optional
     - **priority**: Priority level (low, medium, high)
-    - **details**: Optional task details
+    - **details**: Optional instructions
+    - **harvest_id**, **transport_id**: Optional linked records (references only)
     """
     is_valid, error_msg = ScheduleService.validate_schedule_data(schedule_data)
     if not is_valid:
@@ -82,6 +103,24 @@ def list_schedules(
 
 
 # Fixed paths are declared before /{schedule_id} so they are not captured by it
+@router.get("/stats/progress", response_model=dict)
+def get_task_progress(
+    period: str = Query("7d"),
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """
+    Task progress per worker (admin only)
+
+    - **period**: 7d (last 7 days), 30d (last 30 days) or month (this month), by scheduled
+      date in Asia/Kuala_Lumpur. Cancelled tasks are left out.
+    """
+    try:
+        return ScheduleService.progress(db, period)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 @router.get("/worker/my-schedule", response_model=dict)
 def get_my_schedule(
     assigned_date: date = Query(None),
@@ -159,7 +198,7 @@ def update_schedule(
 ):
     """Update schedule record (admin only; only the fields provided are changed)"""
     try:
-        updated = ScheduleService.update_schedule(db, schedule_id, schedule_data)
+        updated = ScheduleService.update_schedule(db, schedule_id, schedule_data, current_user.get("user_id"))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -182,26 +221,35 @@ def update_schedule_status(
     """
     Update schedule status (workers can update tasks assigned to them)
 
-    Valid statuses: pending → in_progress → completed, cancelled
+    Worker: pending → in_progress → completed, or pending → completed directly.
+    Admin may also cancel an open task or reopen a cancelled one. Completed is final.
     """
-    schedule = ScheduleService.get_schedule_by_id(db, schedule_id)
+    return _progress(db, schedule_id, new_status, current_user)
 
-    if not schedule:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Schedule not found"
-        )
 
-    if current_user.get("role") != "admin" and schedule.worker_id != current_user.get("user_id"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only update your assigned schedules"
-        )
+@router.post("/{schedule_id}/start", response_model=ScheduleResponse)
+def start_task(
+    schedule_id: int,
+    current_user: dict = Depends(require_worker),
+    db: Session = Depends(get_db)
+):
+    """Mark a task as in progress; the start time is recorded by the server"""
+    return _progress(db, schedule_id, "in_progress", current_user)
 
-    try:
-        return ScheduleService.update_schedule_status(db, schedule_id, new_status)
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+@router.post("/{schedule_id}/complete", response_model=ScheduleResponse)
+def complete_task(
+    schedule_id: int,
+    data: TaskCompletion = TaskCompletion(),
+    current_user: dict = Depends(require_worker),
+    db: Session = Depends(get_db)
+):
+    """
+    Mark a task completed, directly from Pending or after starting it. Records
+    the server time, who completed it and optional notes. Linked batches and
+    transports are not changed.
+    """
+    return _progress(db, schedule_id, "completed", current_user, data.notes)
 
 
 @router.delete("/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)

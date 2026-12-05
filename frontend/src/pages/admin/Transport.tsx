@@ -6,14 +6,16 @@ import { useCreateFromQuery } from '../../hooks/useCreateFromQuery'
 import IconButton from '../../components/ui/IconButton'
 import { ConfirmDialog, Dialog, btnPrimary, btnSecondary } from '../../components/ui/Dialog'
 import {
-  NEXT_ACTION, StatusAction, TRANSPORT_STATUSES, TRANSPORT_STATUS_META, TransportStatus,
-  TransportStatusBadge, TransportStatusGuide, isLockedDelivery,
+  ARRANGEMENTS, ARRANGEMENT_META, ArrangementBadge, DELIVERY_STATUSES, PICKUP_STATUSES, StatusAction,
+  TRANSPORT_STATUSES, TRANSPORT_STATUS_META, TransportStatus, TransportStatusBadge, TransportStatusGuide,
+  counterparty, isLockedDelivery, isPickup, nextAction,
 } from '../../components/transport/TransportStatus'
+import ConfirmCollectionDialog from '../../components/transport/ConfirmCollectionDialog'
 import {
   Allocation, EMPTY_FORM, FormState, allocationFor, fmtKg, today, validate,
 } from '../../components/transport/allocation'
 import { apiClient, apiErrorMessage } from '../../services/api'
-import { BatchSummary, Harvest, SystemUser, Transport } from '../../types'
+import { ArrangementType, BatchSummary, Harvest, SystemUser, Transport } from '../../types'
 import SearchableSelect from '../../components/ui/SearchableSelect'
 
 import { tr } from '../../i18n'
@@ -78,13 +80,13 @@ function AllocationPanel({ alloc, weight, locked, onUseMax }: {
         </p>
         {summary && !locked && (
           <p className="text-gray-700">
-            {tr("Max for this delivery")} <span className="font-semibold text-gray-900 tabular-nums">{fmtKg(maxKg ?? 0)}</span>
+            {tr("Max available")} <span className="font-semibold text-gray-900 tabular-nums">{fmtKg(maxKg ?? 0)}</span>
           </p>
         )}
       </div>
 
       {locked ? (
-        <p className="mt-1.5 text-xs text-gray-600">{tr("Delivered from this batch. The batch and cargo weight are locked.")}</p>
+        <p className="mt-1.5 text-xs text-gray-600">{tr("Completed from this batch. The batch and quantity are locked.")}</p>
       ) : rejected ? (
         <p className="mt-1.5 text-xs text-red-700">{tr("Rejected at grading, so no stock can be allocated from it.")}</p>
       ) : !summary ? (
@@ -97,7 +99,7 @@ function AllocationPanel({ alloc, weight, locked, onUseMax }: {
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600">
             <span>
               {fmtKg(Math.max(summary.available_kg, 0))} {tr("unallocated on the batch")}
-              {ownShare > 0 && <> + {fmtKg(ownShare)} {tr("already reserved by this delivery")}</>}
+              {ownShare > 0 && <> + {fmtKg(ownShare)} {tr("already reserved by this arrangement")}</>}
             </span>
             {(maxKg ?? 0) > 0 && (
               <button type="button" onClick={onUseMax} className="font-medium text-green-800 hover:underline">
@@ -135,7 +137,23 @@ function Toast({ msg, type }: { msg: string; type: 'success' | 'error' }) {
 // ── Page ─────────────────────────────────────────────────────────────────────
 
 type StatusFilter = 'all' | TransportStatus
+type TypeFilter = 'all' | ArrangementType
 type Pending = { kind: 'status'; transport: Transport; action: StatusAction } | { kind: 'delete'; transport: Transport }
+
+/** Planned quantity, with the actual one when a collection differed from the plan */
+function QuantityCell({ t }: { t: Transport }) {
+  if (t.cargo_weight_kg == null) return <span className="text-gray-400">—</span>
+  const actual = t.status === 'collected' ? t.actual_quantity_kg : null
+  if (actual != null && Math.round(actual * 100) !== Math.round(t.cargo_weight_kg * 100)) {
+    return (
+      <span title={tr("Collected {0} of {1} planned", fmtKg(actual), fmtKg(t.cargo_weight_kg))}>
+        <span className="font-semibold text-gray-900">{fmtKg(actual)}</span>
+        <span className="block text-[11px] text-gray-500">{tr("of {0} planned", fmtKg(t.cargo_weight_kg))}</span>
+      </span>
+    )
+  }
+  return <span className="font-semibold text-gray-900">{fmtKg(actual ?? t.cargo_weight_kg)}</span>
+}
 
 export default function TransportPage() {
   const navigate = useNavigate()
@@ -153,6 +171,11 @@ export default function TransportPage() {
     const s = params.get('status')
     return TRANSPORT_STATUSES.includes(s as TransportStatus) ? (s as TransportStatus) : 'all'
   })
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>(() => {
+    const t = params.get('type')
+    return ARRANGEMENTS.includes(t as ArrangementType) ? (t as ArrangementType) : 'all'
+  })
+  const [collecting, setCollecting] = useState<Transport | null>(null)
 
   const [modalOpen, setModal]     = useState(false)
   const [editing, setEditing]     = useState<Transport | null>(null)
@@ -206,7 +229,11 @@ export default function TransportPage() {
   const openEdit = (t: Transport) => {
     setEditing(t)
     setForm({
-      destination:     t.destination,
+      // A record from before arrangement types keeps the delivery form it was made with
+      arrangement_type: t.arrangement_type ?? 'farm_delivery',
+      buyer_name:      t.buyer_name ?? '',
+      buyer_contact:   t.buyer_contact ?? '',
+      destination:     isPickup(t) ? '' : t.destination,
       harvest_id:      t.harvest_id ? String(t.harvest_id) : '',
       cargo_weight_kg: t.cargo_weight_kg != null ? String(t.cargo_weight_kg) : '',
       scheduled_date:  t.scheduled_date,
@@ -237,6 +264,9 @@ export default function TransportPage() {
   const alloc = useMemo(() => allocationFor(form, editing, harvests, summaries), [form, editing, harvests, summaries])
   const errors = useMemo(() => validate(form, editing, alloc), [form, editing, alloc])
   const locked = !!editing && isLockedDelivery(editing)
+  const pickupForm = form.arrangement_type === 'buyer_pickup'
+  // The backend allows changing the type only while an arrangement is Scheduled
+  const typeLocked = !!editing && editing.status !== 'pending'
   const weightNum = form.cargo_weight_kg.trim() ? Number(form.cargo_weight_kg) : null
   // Cargo errors show as soon as the user types; the rest after the first submit attempt
   const visibleError = (k: keyof FormState) =>
@@ -251,15 +281,21 @@ export default function TransportPage() {
     if (Object.keys(errors).length) return
     setSubmitting(true)
     setSubmitError(null)
-    const payload: Partial<Transport> = {
-      destination:     form.destination.trim(),
-      driver_name:     form.driver_name.trim(),
+    const common: Partial<Transport> = {
       vehicle_number:  form.vehicle_number.trim(),
       scheduled_date:  form.scheduled_date,
       cargo_weight_kg: form.cargo_weight_kg.trim() ? parseFloat(form.cargo_weight_kg) : undefined,
       notes:           form.notes,
       driver_id:       form.driver_id ? parseInt(form.driver_id) : null,
       harvest_id:      form.harvest_id ? parseInt(form.harvest_id) : null,
+    }
+    // Pickups: the collection point is the farm's own location, set by the server
+    const payload: Partial<Transport> = pickupForm
+      ? { ...common, buyer_name: form.buyer_name.trim(), buyer_contact: form.buyer_contact.trim() || null }
+      : { ...common, destination: form.destination.trim(), driver_name: form.driver_name.trim() }
+    // An unclassified historical record is classified only when the user picks a type for it
+    if (!editing || editing.arrangement_type != null || form.arrangement_type !== 'farm_delivery') {
+      payload.arrangement_type = form.arrangement_type
     }
     try {
       if (editing) {
@@ -268,7 +304,7 @@ export default function TransportPage() {
         showToast(tr("Transport updated"), 'success')
       } else {
         await apiClient.createTransport({ ...payload, status: 'pending' })
-        showToast(tr("Transport scheduled"), 'success')
+        showToast(pickupForm ? tr("Buyer pickup scheduled") : tr("Farm delivery scheduled"), 'success')
       }
       setModal(false)
       load()
@@ -306,22 +342,38 @@ export default function TransportPage() {
   // ── Filtering ──
 
   const query = search.trim().toLowerCase()
-  const filtered = transports.filter((t) => {
-    const matchSearch = !query || [t.destination, t.driver_name, t.vehicle_number, t.batch_number, `#${t.id}`]
+  const matchType = (t: Transport) => typeFilter === 'all'
+    || (typeFilter === 'buyer_pickup' ? isPickup(t) : !isPickup(t))
+  const ofType = transports.filter(matchType)
+  const filtered = ofType.filter((t) => {
+    const matchSearch = !query || [t.destination, t.buyer_name, t.driver_name, t.vehicle_number, t.batch_number, `#${t.id}`]
       .some((v) => (v ?? '').toLowerCase().includes(query))
     const matchStatus = statusFilter === 'all' || t.status === statusFilter
     return matchSearch && matchStatus
   })
-  const filtersActive = !!query || statusFilter !== 'all'
-  const clearFilters = () => { setSearch(''); setStatusFilter('all') }
+  const filtersActive = !!query || statusFilter !== 'all' || typeFilter !== 'all'
+  const clearFilters = () => { setSearch(''); setStatusFilter('all'); setTypeFilter('all') }
+  // Status chips only for the statuses the chosen arrangement can have
+  const statusChoices = typeFilter === 'buyer_pickup' ? PICKUP_STATUSES
+    : typeFilter === 'farm_delivery' ? DELIVERY_STATUSES : TRANSPORT_STATUSES
+  const chooseType = (t: TypeFilter) => {
+    setTypeFilter(t)
+    const allowed = t === 'buyer_pickup' ? PICKUP_STATUSES : t === 'farm_delivery' ? DELIVERY_STATUSES : TRANSPORT_STATUSES
+    if (statusFilter !== 'all' && !allowed.includes(statusFilter)) setStatusFilter('all')
+  }
 
-  const count = (s: TransportStatus) => transports.filter((t) => t.status === s).length
+  const count = (s: TransportStatus) => ofType.filter((t) => t.status === s).length
+  const pickups = transports.filter(isPickup)
+  const deliveries = transports.filter((t) => !isPickup(t))
   const kpis = [
-    { label: tr("Total deliveries"), value: transports.length, dot: 'bg-gray-400' },
-    ...(['pending', 'in_transit', 'delivered'] as TransportStatus[]).map((s) => ({
-      label: TRANSPORT_STATUS_META[s].label, value: count(s), dot: TRANSPORT_STATUS_META[s].dot,
-    })),
+    { label: tr("Pickups scheduled"), value: pickups.filter((t) => t.status === 'pending' || t.status === 'ready').length, dot: TRANSPORT_STATUS_META.pending.dot },
+    { label: tr("Collected"), value: pickups.filter((t) => t.status === 'collected').length, dot: TRANSPORT_STATUS_META.collected.dot },
+    { label: tr("Deliveries open"), value: deliveries.filter((t) => t.status === 'pending' || t.status === 'in_transit').length, dot: TRANSPORT_STATUS_META.in_transit.dot },
+    { label: tr("Delivered"), value: deliveries.filter((t) => t.status === 'delivered').length, dot: TRANSPORT_STATUS_META.delivered.dot },
   ]
+
+  const startAction = (t: Transport, action: StatusAction) =>
+    action.collect ? setCollecting(t) : setPending({ kind: 'status', transport: t, action })
 
   return (
     <AdminLayout>
@@ -329,11 +381,11 @@ export default function TransportPage() {
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div>
-            <h1 className="text-2xl font-bold text-gray-900">{tr("Transport Management")}</h1>
-            <p className="text-sm text-gray-500 mt-0.5">{tr("Schedule deliveries and track them from farm to destination")}</p>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{tr("Transport Management")}</h1>
+            <p className="text-sm sm:text-base text-gray-500 mt-1">{tr("Manage buyer collections and farm deliveries.")}</p>
           </div>
           <button onClick={openCreate}
-            className="flex items-center gap-2 bg-green-700 hover:bg-green-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium transition-colors self-start sm:self-auto">
+            className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors self-start sm:self-auto">
             <Plus size={16} strokeWidth={2} /> {tr("New Transport")}
           </button>
         </div>
@@ -341,11 +393,11 @@ export default function TransportPage() {
         {/* KPIs */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
           {kpis.map((k) => (
-            <div key={k.label} className="bg-white rounded-xl border border-gray-100 shadow-sm px-4 py-3">
+            <div key={k.label} className="bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-4">
               <p className="flex items-center gap-1.5 text-xs text-gray-500 uppercase tracking-wide">
                 <span className={`h-2 w-2 rounded-full ${k.dot}`} aria-hidden />{k.label}
               </p>
-              <p className="text-xl font-bold text-gray-900 mt-0.5 tabular-nums">{loading ? '—' : k.value}</p>
+              <p className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900 mt-1 tabular-nums">{loading ? '—' : k.value}</p>
             </div>
           ))}
         </div>
@@ -353,14 +405,14 @@ export default function TransportPage() {
         {/* Filters */}
         <div className="flex flex-col lg:flex-row lg:items-center gap-3 mb-5">
           <div className="relative flex-1 lg:max-w-sm">
-            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <Search size={17} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
-              placeholder={tr("Search destination, driver, batch or vehicle…")}
+              placeholder={tr("Search buyer, destination, batch or vehicle…")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               aria-label={tr("Search transports")}
-              className="w-full h-9 pl-9 pr-8 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-600"
+              className="w-full h-10 pl-10 pr-8 text-sm bg-white border border-gray-200 rounded-xl shadow-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-600 focus:border-transparent"
             />
             {search && (
               <button onClick={() => setSearch('')} aria-label={tr("Clear search")}
@@ -369,8 +421,21 @@ export default function TransportPage() {
               </button>
             )}
           </div>
+          <div role="group" aria-label={tr("Filter by arrangement")} className="flex shrink-0 gap-1 rounded-lg border border-gray-200 bg-white p-1">
+            {(['all', ...ARRANGEMENTS] as TypeFilter[]).map((t) => {
+              const active = typeFilter === t
+              return (
+                <button key={t} onClick={() => chooseType(t)} aria-pressed={active}
+                  className={`px-2.5 h-7 text-xs font-medium rounded-md whitespace-nowrap transition-colors ${
+                    active ? 'bg-green-700 text-white' : 'text-gray-700 hover:bg-gray-100'
+                  }`}>
+                  {t === 'all' ? tr("All types") : ARRANGEMENT_META[t].label}
+                </button>
+              )
+            })}
+          </div>
           <div role="group" aria-label={tr("Filter by status")} className="flex gap-1 overflow-x-auto rounded-lg border border-gray-200 bg-white p-1">
-            {(['all', ...TRANSPORT_STATUSES] as StatusFilter[]).map((s) => {
+            {(['all', ...statusChoices] as StatusFilter[]).map((s) => {
               const active = statusFilter === s
               return (
                 <button key={s} onClick={() => setStatusFilter(s)} aria-pressed={active}
@@ -379,7 +444,7 @@ export default function TransportPage() {
                   }`}>
                   {s === 'all' ? tr("All") : TRANSPORT_STATUS_META[s].label}
                   <span className={`tabular-nums ${active ? 'text-green-100' : 'text-gray-500'}`}>
-                    {s === 'all' ? transports.length : count(s)}
+                    {s === 'all' ? ofType.length : count(s)}
                   </span>
                 </button>
               )
@@ -396,7 +461,7 @@ export default function TransportPage() {
         </div>
 
         {/* Table */}
-        <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
           {loading ? (
             <div className="flex flex-col items-center justify-center h-48 text-gray-500 text-sm">
               <div className="w-8 h-8 border-2 border-green-600 border-t-transparent rounded-full animate-spin mb-3" />
@@ -417,7 +482,7 @@ export default function TransportPage() {
               {transports.length === 0 ? (
                 <>
                   <p className="font-medium text-gray-800">{tr("No transports yet")}</p>
-                  <p className="text-sm text-gray-500 mt-1">{tr("Schedule a delivery to start tracking it here.")}</p>
+                  <p className="text-sm text-gray-500 mt-1">{tr("Schedule a buyer pickup or farm delivery to track it here.")}</p>
                 </>
               ) : (
                 <>
@@ -428,48 +493,45 @@ export default function TransportPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[820px] text-sm">
+              <table className="w-full min-w-[880px] text-sm">
                 <thead>
-                  <tr className="border-b border-gray-100 bg-gray-50">
+                  <tr className="border-b border-green-100 bg-green-50/60">
                     {[
-                      [tr("Batch"), ''], [tr("Destination"), 'w-[30%]'], [tr("Scheduled"), ''],
-                      [tr("Cargo"), 'text-right'], [tr("Status"), ''], [tr("Actions"), 'text-right'],
+                      [tr("Harvest Batch"), ''], [tr("Type"), ''], [tr("Buyer / Destination"), 'w-[26%]'], [tr("Scheduled"), ''],
+                      [tr("Quantity"), 'text-right'], [tr("Status"), ''], [tr("Actions"), 'text-right'],
                     ].map(([h, cls]) => (
-                      <th key={h} className={`text-left px-4 py-3 text-xs text-gray-600 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>{h}</th>
+                      <th key={h} className={`text-left px-5 py-3.5 text-xs text-gray-700 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {filtered.map((t) => {
-                    const next = NEXT_ACTION[t.status]
+                    const next = nextAction(t)
                     const lockedRow = isLockedDelivery(t)
                     return (
-                      <tr key={t.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50/70 transition-colors">
-                        <td className="px-4 py-3 whitespace-nowrap">
+                      <tr key={t.id} className="border-b border-gray-100 last:border-0 hover:bg-green-50/30 transition-colors">
+                        <td className="px-5 py-4 whitespace-nowrap">
                           {t.harvest_id && t.batch_number ? (
                             <span className="font-bold text-gray-900 tabular-nums">{t.batch_number}</span>
                           ) : (
                             <span className="inline-flex px-2 py-0.5 rounded-md bg-gray-100 text-xs font-medium text-gray-600">{tr("Unlinked")}</span>
                           )}
                         </td>
-                        <td className="px-4 py-3">
-                          <button onClick={() => navigate(`/transport/${t.id}`)} title={t.destination}
-                            className="block max-w-[280px] truncate text-left font-medium text-gray-900 hover:text-green-800">
-                            {t.destination}
+                        <td className="px-5 py-4"><ArrangementBadge type={t.arrangement_type} /></td>
+                        <td className="px-5 py-4">
+                          <button onClick={() => navigate(`/transport/${t.id}`)} title={counterparty(t)}
+                            className="block max-w-[240px] truncate text-left font-medium text-gray-900 hover:text-green-800">
+                            {counterparty(t)}
                           </button>
                         </td>
-                        <td className="px-4 py-3 text-gray-700 whitespace-nowrap tabular-nums">{t.scheduled_date}</td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap tabular-nums">
-                          {t.cargo_weight_kg != null
-                            ? <span className="font-semibold text-gray-900">{fmtKg(t.cargo_weight_kg)}</span>
-                            : <span className="text-gray-400">—</span>}
-                        </td>
-                        <td className="px-4 py-3"><TransportStatusBadge status={t.status} /></td>
-                        <td className="px-4 py-2">
+                        <td className="px-5 py-4 text-gray-700 whitespace-nowrap tabular-nums">{t.scheduled_date}</td>
+                        <td className="px-5 py-4 text-right whitespace-nowrap tabular-nums"><QuantityCell t={t} /></td>
+                        <td className="px-5 py-4"><TransportStatusBadge status={t.status} /></td>
+                        <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1">
                             {/* Fixed slot keeps the icon buttons aligned across rows */}
-                            <div className="w-[92px] flex justify-end mr-1">
-                              {next && <StatusPill action={next} onClick={() => setPending({ kind: 'status', transport: t, action: next })} />}
+                            <div className="w-[100px] flex justify-end mr-1">
+                              {next && <StatusPill action={next} onClick={() => startAction(t, next)} />}
                             </div>
                             <IconButton icon={Eye} label={tr("View transport #{0}", t.id)} onClick={() => navigate(`/transport/${t.id}`)} />
                             <IconButton icon={Pencil} label={tr("Edit transport #{0}", t.id)} onClick={() => openEdit(t)} />
@@ -477,7 +539,7 @@ export default function TransportPage() {
                             <IconButton icon={Trash2} label={tr("Delete transport #{0}", t.id)} danger
                               onClick={() => setPending({ kind: 'delete', transport: t })}
                               disabled={lockedRow}
-                              disabledReason={tr("Delivered transports stay in their batch's history and cannot be deleted")} />
+                              disabledReason={tr("Completed collections and deliveries stay in their batch's history and cannot be deleted")} />
                           </div>
                         </td>
                       </tr>
@@ -489,7 +551,7 @@ export default function TransportPage() {
           )}
         </div>
         {!loading && !loadError && filtersActive && filtered.length > 0 && (
-          <p className="mt-3 text-xs text-gray-500">{tr("Showing")} {filtered.length} {tr("of")} {transports.length} {tr("transports")}</p>
+          <p className="mt-3 text-xs text-gray-500">{tr("Showing")} {filtered.length} {tr("of")} {transports.length} {tr("arrangements")}</p>
         )}
       </div>
 
@@ -501,16 +563,16 @@ export default function TransportPage() {
         subtitle={editing ? (
           <span className="inline-flex flex-wrap items-center gap-2">
             {tr("Current status")} <TransportStatusBadge status={editing.status} />
-            <span className="text-xs text-gray-500">{tr("Status changes use the Dispatch and Deliver actions.")}</span>
+            <span className="text-xs text-gray-500">{tr("Status changes use the workflow actions.")}</span>
           </span>
-        ) : tr("New deliveries start as Scheduled.")}
+        ) : tr("New arrangements start as Scheduled and reserve stock on the batch.")}
         onClose={() => setModal(false)}
         onSubmit={handleSubmit}
         footer={
           <>
             <button type="button" onClick={() => setModal(false)} className={btnSecondary}>{tr("Cancel")}</button>
             <button type="submit" disabled={submitting} className={btnPrimary}>
-              {submitting ? tr("Saving…") : editing ? tr("Save Changes") : tr("Schedule Transport")}
+              {submitting ? tr("Saving…") : editing ? tr("Save Changes") : pickupForm ? tr("Schedule Pickup") : tr("Schedule Delivery")}
             </button>
           </>
         }
@@ -522,17 +584,66 @@ export default function TransportPage() {
             </p>
           )}
 
-          <FormSection step="A" title={tr("Delivery Information")} description={tr("Where the cargo goes, and which harvest it comes from.")}>
-            <Field id="destination" label={tr("Destination")} required error={visibleError('destination')} className="sm:col-span-2">
-              <input id="destination" type="text" value={form.destination} onChange={(e) => set({ destination: e.target.value })}
-                placeholder={tr("e.g. Kuala Lumpur Market")} className={inputCls(visibleError('destination'))}
-                aria-invalid={!!visibleError('destination')} />
-            </Field>
+          {/* Arrangement type first: it decides which fields follow */}
+          <fieldset>
+            <legend className="block text-sm font-medium text-gray-800 mb-2">{tr("Arrangement type")}</legend>
+            <div role="radiogroup" aria-label={tr("Arrangement type")} className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {ARRANGEMENTS.map((a) => {
+                const m = ARRANGEMENT_META[a]
+                const Icon = m.icon
+                const active = form.arrangement_type === a
+                return (
+                  <button key={a} type="button" role="radio" aria-checked={active} disabled={typeLocked && !active}
+                    onClick={() => set({ arrangement_type: a })}
+                    className={`flex items-start gap-3 rounded-lg border p-3 text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                      active ? 'border-green-700 bg-green-50 ring-1 ring-green-700' : 'border-gray-200 bg-white hover:border-gray-300'
+                    }`}>
+                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${active ? 'bg-white text-green-800' : 'bg-gray-100 text-gray-600'}`}>
+                      <Icon size={17} strokeWidth={1.75} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className={`flex items-center gap-1.5 text-sm font-semibold ${active ? 'text-green-900' : 'text-gray-900'}`}>
+                        {m.long}
+                        {a === 'buyer_pickup' && <span className="rounded bg-green-700 px-1.5 py-px text-[10px] font-medium text-white">{tr("Usual")}</span>}
+                      </span>
+                      <span className="block text-xs text-gray-600">{m.meaning}</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            {typeLocked && <p className="mt-1.5 text-xs text-gray-500">{tr("The type can only be changed while the arrangement is Scheduled.")}</p>}
+          </fieldset>
 
-            <Field id="harvest_id" label={tr("Harvest batch")} error={visibleError('harvest_id')} className="sm:col-span-2"
-              hint={locked ? undefined : tr("Linking a batch reserves its stock. Choose “No batch linked” for external cargo.")}>
+          <FormSection step="A"
+            title={pickupForm ? tr("Collection") : tr("Delivery Information")}
+            description={pickupForm ? tr("Who collects, from which batch, and how much.") : tr("Where the cargo goes, and which harvest it comes from.")}>
+            {pickupForm ? (
+              <>
+                <Field id="buyer_name" label={tr("Buyer")} required error={visibleError('buyer_name')}>
+                  <input id="buyer_name" type="text" maxLength={120} value={form.buyer_name} onChange={(e) => set({ buyer_name: e.target.value })}
+                    placeholder={tr("Buyer or company name")} className={inputCls(visibleError('buyer_name'))}
+                    aria-invalid={!!visibleError('buyer_name')} />
+                </Field>
+                <Field id="buyer_contact" label={tr("Buyer contact")} hint={tr("Optional")}>
+                  <input id="buyer_contact" type="tel" maxLength={60} value={form.buyer_contact} onChange={(e) => set({ buyer_contact: e.target.value })}
+                    placeholder={tr("e.g. 012-345 6789")} className={inputCls()} />
+                </Field>
+              </>
+            ) : (
+              <Field id="destination" label={tr("Destination")} required error={visibleError('destination')} className="sm:col-span-2">
+                <input id="destination" type="text" value={form.destination} onChange={(e) => set({ destination: e.target.value })}
+                  placeholder={tr("e.g. Kuala Lumpur Market")} className={inputCls(visibleError('destination'))}
+                  aria-invalid={!!visibleError('destination')} />
+              </Field>
+            )}
+
+            <Field id="harvest_id" label={tr("Harvest batch")} required={pickupForm} error={visibleError('harvest_id')} className="sm:col-span-2"
+              hint={locked ? undefined : pickupForm
+                ? tr("The planned quantity is reserved on this batch until it is collected or cancelled.")
+                : tr("Linking a batch reserves its stock. Choose “No batch linked” for external cargo.")}>
               <SearchableSelect id="harvest_id" value={form.harvest_id} disabled={locked} error={!!visibleError('harvest_id')}
-                emptyOptionLabel={tr("No batch linked")} placeholder={tr("No batch linked")}
+                emptyOptionLabel={pickupForm ? tr("Choose a batch") : tr("No batch linked")} placeholder={pickupForm ? tr("Choose a batch") : tr("No batch linked")}
                 searchPlaceholder={tr("Search batch number or field")} noResultsText={tr("No batches match")}
                 onChange={(v) => {
                   const next = allocationFor({ ...form, harvest_id: v }, editing, harvests, summaries)
@@ -555,21 +666,47 @@ export default function TransportPage() {
                 onUseMax={() => set({ cargo_weight_kg: String(alloc.maxKg ?? '') })} />
             )}
 
-            <Field id="cargo_weight_kg" label={tr("Cargo weight (kg)")} required={!!form.harvest_id && !locked}
+            <Field id="cargo_weight_kg" label={pickupForm ? tr("Planned quantity (kg)") : tr("Cargo weight (kg)")}
+              required={(pickupForm || !!form.harvest_id) && !locked}
               error={visibleError('cargo_weight_kg')}
-              hint={locked ? tr("Locked after delivery.") : form.harvest_id ? undefined : tr("Optional for unlinked deliveries.")}>
+              hint={locked ? tr("Locked once completed.") : pickupForm ? tr("The actual quantity is recorded when the buyer collects.")
+                : form.harvest_id ? undefined : tr("Optional for unlinked deliveries.")}>
               <input id="cargo_weight_kg" type="number" inputMode="decimal" min="0" step="0.1" disabled={locked}
                 value={form.cargo_weight_kg} onChange={(e) => set({ cargo_weight_kg: e.target.value })}
                 placeholder={form.harvest_id ? '' : tr("Optional")} className={inputCls(visibleError('cargo_weight_kg'))}
                 aria-invalid={!!visibleError('cargo_weight_kg')} />
             </Field>
 
-            <Field id="scheduled_date" label={tr("Scheduled date")} required error={visibleError('scheduled_date')}>
+            <Field id="scheduled_date" label={pickupForm ? tr("Planned collection date") : tr("Scheduled date")} required error={visibleError('scheduled_date')}>
               <input id="scheduled_date" type="date" value={form.scheduled_date}
                 onChange={(e) => set({ scheduled_date: e.target.value })} className={inputCls(visibleError('scheduled_date'))} />
             </Field>
           </FormSection>
 
+          {pickupForm ? (
+          <FormSection step="B" title={tr("Optional Details")} description={tr("Fill in only what you know.")}>
+            <Field id="driver_id" label={tr("Farm staff handling it")}
+              hint={tr("They see this pickup in their app and can confirm the collection.")}>
+              <SearchableSelect id="driver_id" value={form.driver_id}
+                emptyOptionLabel={tr("Not assigned")} placeholder={tr("Not assigned")}
+                searchPlaceholder={tr("Search workers")} noResultsText={tr("No workers match")}
+                onChange={(v) => set({ driver_id: v })}
+                options={workers.map((w) => ({
+                  value: String(w.id), label: w.full_name || w.username, keywords: w.username,
+                  description: w.role === 'admin' ? tr("Admin") : tr("Worker"),
+                }))} />
+            </Field>
+            <Field id="vehicle_number" label={tr("Buyer's vehicle")} hint={tr("Registration, if known")}>
+              <input id="vehicle_number" type="text" value={form.vehicle_number} onChange={(e) => set({ vehicle_number: e.target.value })}
+                placeholder={tr("e.g. WXY 1234")} className={inputCls()} />
+            </Field>
+            <Field id="notes" label={tr("Notes")} className="sm:col-span-2">
+              <textarea id="notes" rows={2} value={form.notes} onChange={(e) => set({ notes: e.target.value })}
+                placeholder={tr("Optional notes…")} className={`${inputCls()} resize-none`} />
+            </Field>
+          </FormSection>
+          ) : (
+          <>
           <FormSection step="B" title={tr("Driver and Vehicle")} description={tr("Who drives, and in which vehicle.")}>
             <Field id="driver_id" label={tr("Assign to worker")} className="sm:col-span-2"
               hint={tr("The assigned worker sees this delivery in their app and can update its status.")}>
@@ -602,6 +739,8 @@ export default function TransportPage() {
                 placeholder={tr("Optional notes…")} className={`${inputCls()} resize-none`} />
             </Field>
           </FormSection>
+          </>
+          )}
         </div>
       </Dialog>
 
@@ -612,7 +751,7 @@ export default function TransportPage() {
         body={pending && (
           <>
             <p className="mb-3 rounded-lg bg-gray-50 border border-gray-200 px-3 py-2 text-gray-800">
-              <span className="font-medium">#{pending.transport.id} · {pending.transport.destination}</span>
+              <span className="font-medium">#{pending.transport.id} · {counterparty(pending.transport)}</span>
               {pending.transport.batch_number && <span className="text-gray-600"> · {pending.transport.batch_number}</span>}
               {pending.transport.cargo_weight_kg != null && <span className="text-gray-600"> · {fmtKg(pending.transport.cargo_weight_kg)}</span>}
             </p>
@@ -627,6 +766,13 @@ export default function TransportPage() {
         onConfirm={confirmPending}
         onClose={() => setPending(null)}
       />
+
+      <ConfirmCollectionDialog transport={collecting} onClose={() => setCollecting(null)}
+        onDone={(t) => {
+          setCollecting(null)
+          showToast(tr("Collection confirmed: {0}", fmtKg(t.actual_quantity_kg ?? 0)), 'success')
+          load()
+        }} />
 
       {toast && <Toast msg={toast.msg} type={toast.type} />}
     </AdminLayout>

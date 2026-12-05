@@ -20,6 +20,7 @@ from app.schemas import (
 from app.services.harvest_service import HarvestService
 from app.services.batch_service import BatchService, HISTORY_UNAVAILABLE
 from app.services.grading_service import GradingService
+from app.services.yield_calc import GRADES
 
 router = APIRouter()
 
@@ -36,8 +37,10 @@ def create_harvest(
     - **field_name**: Name/identifier of the field
     - **harvest_date**: Date of harvest
     - **quantity_kg**: Harvested quantity in kilograms
-    - **grades**: Optional grading breakdown in kg, e.g. {"A": 100, "B": 60, "C": 25, "D": 15}.
-      Must add up to quantity_kg. Leave out for a batch that has not been graded yet.
+    - **grades**: Optional grading breakdown in kg, e.g. {"AA": 40, "A": 60, "B": 60, "C": 25, "D": 15}.
+      With non_marketable_kg it may not exceed quantity_kg; any remainder is pending classification.
+      Leave out for a batch that has not been graded yet.
+    - **maturity_index**, **hormone_application_date**, **brix**: optional quality measurements
     - **quality_grade**: Legacy single overall grade, used only when no breakdown is given
     - **notes**: Optional notes about the harvest
     
@@ -152,7 +155,7 @@ def update_harvest(
     
     # Validate quality grade if provided (a grading breakdown sets it instead)
     if harvest_data.quality_grade and harvest_data.grades is None:
-        valid_grades = ["A", "B", "C", "D", "ungraded"]
+        valid_grades = [*GRADES, "ungraded"]
         if harvest_data.quality_grade not in valid_grades:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

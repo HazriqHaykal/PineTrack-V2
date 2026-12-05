@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Schedule } from '../../types'
-import { TASK_STATUS_META, TaskStatus, byDateTime, formatTime, isOverdue, taskLabel } from './taskMeta'
+import { TASK_STATUS_META, TaskStatus, byDateTime, formatTime, isOverdue, taskTitle } from './taskMeta'
 
 import { tr, locale } from '../../i18n'
 const WEEKDAYS = [tr("Mon"), tr("Tue"), tr("Wed"), tr("Thu"), tr("Fri"), tr("Sat"), tr("Sun")]
@@ -118,7 +118,7 @@ export default function MonthCalendar({ tasks, today, month, onMonthChange, sele
                       key={t.id}
                       type="button"
                       onClick={(e) => { e.stopPropagation(); onSelect(iso); onOpenTask?.(t) }}
-                      title={`${taskLabel(t.task_type)}${t.worker_name ? ` · ${t.worker_name}` : ''}`}
+                      title={`${taskTitle(t)}${t.worker_name ? ` · ${t.worker_name}` : ''}`}
                       className={`flex w-full items-center gap-1 rounded px-1 py-0.5 text-left text-[11px] leading-tight hover:bg-gray-100 ${
                         t.status === 'completed' || t.status === 'cancelled' ? 'text-gray-500' : 'text-gray-800'
                       }`}
@@ -126,7 +126,7 @@ export default function MonthCalendar({ tasks, today, month, onMonthChange, sele
                       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TASK_STATUS_META[t.status as TaskStatus]?.dot ?? 'bg-gray-400'}`} />
                       <span className={`truncate ${t.status === 'cancelled' ? 'line-through' : ''}`}>
                         {t.scheduled_time && <span className="tabular-nums text-gray-500">{formatTime(t.scheduled_time)} </span>}
-                        {taskLabel(t.task_type)}
+                        {taskTitle(t)}
                       </span>
                     </button>
                   ))}

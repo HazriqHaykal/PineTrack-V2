@@ -7,8 +7,10 @@ from sqlalchemy.orm import Session
 from datetime import date
 from app.config import get_db
 from app.middleware.rbac import get_current_user, require_worker
-from app.schemas import TransportCreate, TransportUpdate, TransportResponse, TransportListResponse
-from app.services.transport_service import TransportService
+from app.schemas import (
+    CollectionConfirm, TransportCreate, TransportUpdate, TransportResponse, TransportListResponse,
+)
+from app.services.transport_service import ARRANGEMENT_TYPES, TransportService
 
 router = APIRouter()
 
@@ -40,15 +42,15 @@ def create_transport(
     db: Session = Depends(get_db)
 ):
     """
-    Create a new transport record
+    Create a buyer pickup or a farm delivery
 
-    - **destination**: Transport destination
-    - **driver_name**: Name of the driver
-    - **vehicle_number**: Vehicle plate number
-    - **scheduled_date**: Planned delivery date
-    - **cargo_weight_kg**: Optional cargo weight
-    - **harvest_id**: Optional harvest batch being transported
-    - **notes**: Optional notes
+    - **arrangement_type**: buyer_pickup or farm_delivery (left out: farm_delivery, for older clients)
+    - Buyer pickup: **buyer_name**, **harvest_id**, **scheduled_date** (collection date) and
+      **cargo_weight_kg** (planned quantity) are required; **buyer_contact**, **vehicle_number**,
+      **driver_id** (farm staff handling it) and **notes** are optional. The destination is the
+      farm's collection point and is filled in automatically.
+    - Farm delivery: **destination**, **driver_name**/**driver_id**, **vehicle_number**,
+      **scheduled_date**, **cargo_weight_kg** (required when a batch is linked), **notes**
     """
     is_valid, error_msg = TransportService.validate_transport_data(transport_data, db)
     if not is_valid:
@@ -63,6 +65,7 @@ def create_transport(
 @router.get("", response_model=TransportListResponse)
 def list_transports(
     status: str = Query(None),
+    arrangement_type: str = Query(None),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     current_user: dict = Depends(get_current_user),
@@ -71,14 +74,19 @@ def list_transports(
     """
     List transport records with filtering
 
-    - **status**: Filter by status (pending, in_transit, delivered, cancelled)
+    - **status**: Filter by status (pending, ready, in_transit, collected, delivered, cancelled)
+    - **arrangement_type**: buyer_pickup or farm_delivery
     - **skip**: Pagination offset
     - **limit**: Pagination limit
     """
+    if arrangement_type and arrangement_type not in ARRANGEMENT_TYPES:
+        # 400: the "status" query parameter shadows fastapi.status in this function
+        raise HTTPException(status_code=400,
+                            detail=f"arrangement_type must be one of: {', '.join(ARRANGEMENT_TYPES)}")
     filter_user_id = None if current_user.get("role") == "admin" else current_user.get("user_id")
 
     transports, total = TransportService.list_transports(
-        db, filter_user_id, status, skip, limit
+        db, filter_user_id, status, skip, limit, arrangement_type
     )
 
     return {
@@ -168,6 +176,25 @@ def update_transport(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+@router.post("/{transport_id}/confirm-collection", response_model=TransportResponse)
+def confirm_collection(
+    transport_id: int,
+    data: CollectionConfirm,
+    current_user: dict = Depends(require_worker),
+    db: Session = Depends(get_db)
+):
+    """
+    Confirm a buyer pickup as collected (admin, the worker who scheduled it, or
+    the farm staff assigned to it). Records the actual quantity, the time and the
+    confirming user. Buyers do not need an account.
+    """
+    _get_owned_transport(db, transport_id, current_user, "confirm")
+    try:
+        return TransportService.confirm_collection(db, transport_id, data, current_user.get("user_id"))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 @router.patch("/{transport_id}/status", response_model=TransportResponse)
 def update_transport_status(
     transport_id: int,
@@ -178,7 +205,8 @@ def update_transport_status(
     """
     Update transport status
 
-    Valid statuses: pending → in_transit → delivered, cancelled
+    Buyer pickup: pending → ready (optional), then confirm-collection; farm delivery:
+    pending → in_transit → delivered. Either can be cancelled before completion.
     """
     _get_owned_transport(db, transport_id, current_user, "update")
 

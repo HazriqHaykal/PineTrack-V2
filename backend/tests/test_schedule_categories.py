@@ -46,7 +46,8 @@ def auth(user):
 
 
 @pytest.mark.parametrize("task_type", [
-    "inspection", "sorting_grading", "packaging", "transport_preparation", "transport", "waste_handling",
+    "harvest", "inspection", "sorting_grading", "packaging", "pickup_preparation", "transport_preparation",
+    "waste_handling", "other",
 ])
 def test_post_harvest_categories_accepted(setup, task_type):
     client, _, admin, worker = setup
@@ -55,6 +56,15 @@ def test_post_harvest_categories_accepted(setup, task_type):
     })
     assert res.status_code == 201, res.text
     assert res.json()["task_type"] == task_type
+
+
+@pytest.mark.parametrize("task_type", ["transport", "maintenance"])
+def test_legacy_categories_not_offered_for_new_tasks(setup, task_type):
+    client, _, admin, worker = setup
+    res = client.post("/api/schedule", headers=auth(admin), json={
+        "task_type": task_type, "assigned_date": str(date.today()), "worker_id": worker.id,
+    })
+    assert res.status_code == 400
 
 
 def test_unknown_category_rejected(setup):

@@ -7,6 +7,7 @@ import { apiClient, apiErrorMessage } from '../../services/api'
 import GradeBadge, { GRADES, GRADE_META } from '../../components/batch/GradeBadge'
 import { Harvest, Waste } from '../../types'
 
+import { causeLabel, handlingLabel } from '../../components/waste/wasteMeta'
 import { tr, trEnum } from '../../i18n'
 type Tab = 'harvest' | 'waste'
 
@@ -90,12 +91,15 @@ export default function MyRecords() {
                   {h.grade_quantities && (
                     <div className="mt-2">
                       <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-gray-100" aria-hidden>
-                        {GRADES.filter(g => h.grade_quantities![g] > 0).map(g => (
-                          <span key={g} className={GRADE_META[g].dot} style={{ width: `${(h.grade_quantities![g] / h.quantity_kg) * 100}%` }} />
+                        {GRADES.filter(g => (h.grade_quantities![g] ?? 0) > 0).map(g => (
+                          <span key={g} className={GRADE_META[g].dot} style={{ width: `${((h.grade_quantities![g] ?? 0) / h.quantity_kg) * 100}%` }} />
                         ))}
                       </div>
                       <p className="mt-1 text-[11px] text-gray-500 tabular-nums">
-                        {GRADES.map(g => `${g} ${h.grade_quantities![g].toLocaleString()} kg`).join(' · ')}
+                        {GRADES.filter(g => h.grade_quantities![g] != null).map(g => `${g} ${h.grade_quantities![g]!.toLocaleString()} kg`).join(' · ')}
+                        {(h.pending_classification_kg ?? 0) > 0 && (
+                          <span className="text-amber-800"> · {tr("{0} kg pending", h.pending_classification_kg!.toLocaleString())}</span>
+                        )}
                       </p>
                     </div>
                   )}
@@ -122,9 +126,8 @@ export default function MyRecords() {
                   <span className="inline-flex px-2 py-0.5 rounded-md text-xs font-medium ring-1 ring-inset bg-gray-50 text-gray-700 ring-gray-200 capitalize">
                     {w.classification.replace('-', ' ')}
                   </span>
-                  {w.disposal_method && (
-                    <span className="text-[10px] text-gray-500 capitalize">{trEnum(w.disposal_method)}</span>
-                  )}
+                  {w.loss_cause && <span className="text-xs text-gray-600">{causeLabel(w.loss_cause)}</span>}
+                  {handlingLabel(w) && <span className="text-xs text-gray-500">· {handlingLabel(w)}</span>}
                 </div>
                 {w.notes && <p className="text-xs text-gray-500 mt-2">{w.notes}</p>}
               </div>

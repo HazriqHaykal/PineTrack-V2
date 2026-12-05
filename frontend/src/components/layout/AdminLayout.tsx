@@ -32,10 +32,10 @@ export function AdminPageHeader({ title, subtitle, actions }: {
   title: React.ReactNode; subtitle?: React.ReactNode; actions?: React.ReactNode
 }) {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-7">
       <div className="min-w-0">
-        <h1 className="text-2xl font-bold text-gray-900">{title}</h1>
-        {subtitle && <p className="text-sm text-gray-500 mt-0.5">{subtitle}</p>}
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{title}</h1>
+        {subtitle && <p className="text-sm sm:text-base text-gray-500 mt-1">{subtitle}</p>}
       </div>
       {actions && <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">{actions}</div>}
     </div>

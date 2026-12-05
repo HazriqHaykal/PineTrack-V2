@@ -6,12 +6,12 @@ Handles business logic for harvest operations
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 from datetime import datetime, date
-from app.models import Harvest, User, QualityTarget, Transport, Waste
+from app.models import Harvest, Schedule, User, QualityTarget, Transport, Waste
 from app.schemas import HarvestCreate, HarvestUpdate, QualityTargetUpdate
 from typing import List, Optional, Dict, Tuple
 from app.services.batch_service import BatchService
 from app.services.grading_service import SORTED_OUT_WASTE_TYPES, GradingService
-from app.services.yield_calc import compute_yield, farm_yield, kg
+from app.services.yield_calc import GRADES, compute_yield, farm_yield, kg
 
 VALID_HARVEST_STATUSES = ["pending", "graded", "processed", "rejected"]
 
@@ -67,19 +67,23 @@ class HarvestService:
             quantity_kg=harvest_data.quantity_kg,
             quality_grade=harvest_data.quality_grade or "ungraded",
             ripeness_level=harvest_data.ripeness_level,
+            maturity_index=harvest_data.maturity_index,
+            hormone_application_date=harvest_data.hormone_application_date,
+            brix=harvest_data.brix,
             harvest_status="pending",
             spoilage_kg=0,
-            rejected_kg=float(sorted_out),  # non-marketable fruit sorted out at harvest
+            rejected_kg=float(sorted_out),  # damaged / rejected fruit sorted out at harvest
             notes=harvest_data.notes
         )
         if quantities is not None:
-            GradingService.apply_breakdown(harvest, quantities, GradingService.current_policy(db))
+            GradingService.apply_breakdown(harvest, quantities, GradingService.current_policy(db), sorted_out)
         db.add(harvest)
         db.flush()  # assigns the id the creation event refers to
         BatchService.log_harvest_created(db, harvest, user_id)
         if quantities is not None:
             BatchService.log_grading(db, None, harvest, user_id)
-        if sorted_out > 0:
+        # Logged once in Waste Management unless the farmer chose to record it there themselves
+        if sorted_out > 0 and harvest_data.log_rejected_as_waste:
             HarvestService._log_sorted_out_waste(db, harvest, sorted_out, reason, user_id)
         db.commit()
         db.refresh(harvest)
@@ -170,19 +174,36 @@ class HarvestService:
         elif harvest_data.non_marketable_kg is not None:
             raise ValueError("Send the grade quantities together with the non-marketable quantity")
 
-        HarvestService._check_grade_based_update(harvest, harvest_data, grade_rows, rejected)
+        if harvest_data.spoilage_kg is not None:
+            # Losses recorded after grading through Waste Management are part of the spoilage
+            from app.services.waste_service import WasteService
+            logged = WasteService.post_grading_kg(db, harvest.id)
+            if kg(harvest_data.spoilage_kg) < logged:
+                raise ValueError(
+                    f"Spoilage cannot be less than the {float(logged):g} kg of post-grading losses recorded in "
+                    f"Waste Management. Edit or delete those waste records instead"
+                )
+        HarvestService._check_grade_based_update(harvest, harvest_data, grade_rows, rejected, new_sorted_out)
         BatchService.check_harvest_change(
-            db, harvest, harvest_data.spoilage_kg, rejected, harvest_data.harvest_status, grade_rows
+            db, harvest, harvest_data.spoilage_kg, rejected, harvest_data.harvest_status, grade_rows,
+            new_sorted_out if quantities is not None else None,
         )
         before = BatchService.harvest_snapshot(harvest)
 
         if quantities is not None:
-            GradingService.apply_breakdown(harvest, quantities, policy)
+            GradingService.apply_breakdown(harvest, quantities, policy, new_sorted_out)
         elif harvest_data.quality_grade is not None:
             harvest.quality_grade = harvest_data.quality_grade
 
         if harvest_data.ripeness_level is not None:
             harvest.ripeness_level = harvest_data.ripeness_level
+
+        # Optional measurements: sending null clears one, leaving it out keeps it
+        sent = harvest_data.model_fields_set
+        for field in ("maturity_index", "hormone_application_date", "brix"):
+            if field in sent:
+                setattr(harvest, field, getattr(harvest_data, field))
+        HarvestService._check_quality_dates(harvest.hormone_application_date, harvest.harvest_date)
 
         if harvest_data.harvest_status is not None:
             harvest.harvest_status = harvest_data.harvest_status
@@ -195,7 +216,7 @@ class HarvestService:
 
         # Newly sorted-out fruit is logged in Waste Management; a reduction leaves
         # existing waste records alone (the batch page flags the difference)
-        if new_sorted_out > old_sorted_out:
+        if new_sorted_out > old_sorted_out and harvest_data.log_rejected_as_waste:
             HarvestService._log_sorted_out_waste(db, harvest, new_sorted_out - old_sorted_out, reason, actor_id)
 
         if harvest_data.notes is not None:
@@ -216,13 +237,14 @@ class HarvestService:
 
     @staticmethod
     def _log_sorted_out_waste(db: Session, harvest: Harvest, amount, reason: str, user_id: Optional[int]) -> None:
+        BatchService.check_waste_capacity(db, harvest, amount)
         waste = GradingService.sorted_out_waste(harvest, amount, reason, user_id or harvest.user_id)
         db.add(waste)
         db.flush()
         BatchService.log_waste_change(db, None, waste, user_id)
 
     @staticmethod
-    def _check_grade_based_update(harvest: Harvest, data: HarvestUpdate, grade_rows, rejected_kg) -> None:
+    def _check_grade_based_update(harvest: Harvest, data: HarvestUpdate, grade_rows, rejected_kg, sorted_out_kg) -> None:
         """
         Rules for a batch that has (or is getting) a grading breakdown:
           - the overall grade comes from the breakdown and cannot be set separately
@@ -231,6 +253,7 @@ class HarvestService:
             grades, so together they cannot exceed them
 
         rejected_kg: the batch's proposed total rejection (None = unchanged)
+        sorted_out_kg: the proposed damaged / rejected kg at sorting
 
         Raises:
             ValueError: with a message suitable for the user
@@ -248,13 +271,13 @@ class HarvestService:
             )
         spoilage = kg(data.spoilage_kg if data.spoilage_kg is not None else harvest.spoilage_kg)
         rejected = kg(rejected_kg if rejected_kg is not None else harvest.rejected_kg)
-        sorted_out = kg(harvest.quantity_kg) - sum((kg(q) for _, q, _ in rows), kg(0))
+        sorted_out = kg(sorted_out_kg)
         if rejected < sorted_out:
             raise ValueError(
                 f"Rejected ({float(rejected):g} kg) cannot be less than the {float(sorted_out):g} kg "
-                f"non-marketable recorded at sorting"
+                f"damaged / rejected recorded at sorting"
             )
-        y = compute_yield(harvest.quantity_kg, spoilage, rejected, rows)
+        y = compute_yield(harvest.quantity_kg, spoilage, rejected, rows, None, sorted_out)
         after = rejected - sorted_out
         if spoilage + after > y["graded_marketable"]:
             raise ValueError(
@@ -284,9 +307,10 @@ class HarvestService:
         # Linked records would be left pointing at a missing batch
         transports = db.query(Transport.id).filter(Transport.harvest_id == harvest_id).count()
         waste = db.query(Waste.id).filter(Waste.harvest_id == harvest_id).count()
-        if transports or waste:
+        tasks = db.query(Schedule.id).filter(Schedule.harvest_id == harvest_id).count()
+        if transports or waste or tasks:
             raise ValueError(
-                f"Batch {harvest.batch_number} has {transports} transport and {waste} waste record(s) "
+                f"Batch {harvest.batch_number} has {transports} transport, {waste} waste and {tasks} task record(s) "
                 "linked to it. Remove or relink them before deleting the batch"
             )
 
@@ -404,11 +428,26 @@ class HarvestService:
         if harvest_data.harvest_date > date.today():
             return False, "Harvest date cannot be in the future"
         
-        valid_grades = ["A", "B", "C", "D", "ungraded"]
+        valid_grades = [*GRADES, "ungraded"]
         if harvest_data.quality_grade and harvest_data.quality_grade not in valid_grades:
             return False, f"Quality grade must be one of: {', '.join(valid_grades)}"
 
+        try:
+            HarvestService._check_quality_dates(harvest_data.hormone_application_date, harvest_data.harvest_date)
+        except ValueError as e:
+            return False, str(e)
+
         return True, None
+
+    @staticmethod
+    def _check_quality_dates(hormone_date: Optional[date], harvest_date: date) -> None:
+        """The flowering hormone is applied to the block months before the fruit is picked"""
+        if hormone_date is None:
+            return
+        if hormone_date > date.today():
+            raise ValueError("Hormone application date cannot be in the future")
+        if harvest_date and hormone_date > harvest_date:
+            raise ValueError("Hormone application date cannot be after the harvest date")
 
     @staticmethod
     def validate_harvest_update(

@@ -67,7 +67,7 @@ export default function MarketabilityPolicyCard() {
 
         <fieldset>
           <legend className="sr-only">{tr("Marketable grades")}</legend>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {GRADES.map((g) => {
               const on = selected.includes(g)
               return (
@@ -83,7 +83,7 @@ export default function MarketabilityPolicyCard() {
             })}
           </div>
           <p className="mt-2 text-xs text-gray-600">
-            {tr("Marketable:")} {selected.length ? [...selected].sort().join(', ') : 'none'} {tr("· Not marketable:")}{' '}
+            {tr("Marketable:")} {selected.length ? GRADES.filter((g) => selected.includes(g)).join(', ') : 'none'} {tr("· Not marketable:")}{' '}
             {GRADES.filter((g) => !selected.includes(g)).join(', ') || 'none'}
           </p>
         </fieldset>
