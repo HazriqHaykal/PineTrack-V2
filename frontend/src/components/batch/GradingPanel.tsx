@@ -1,10 +1,12 @@
 import React, { useState } from 'react'
 import { AlertTriangle, ClipboardCheck, Info, Pencil } from 'lucide-react'
 import { apiClient, apiErrorMessage } from '../../services/api'
-import { BatchGrading } from '../../types'
-import { GRADE_META } from './GradeBadge'
+import { BatchGrading, Harvest } from '../../types'
+import { GRADE_META, PENDING_DOT, REJECTED_DOT } from './GradeBadge'
 import GradingFields from './GradingFields'
+import QualityFields, { QualityInputs, qualityError, qualityInputsFrom, qualityPayload } from './QualityFields'
 import { EMPTY_GRADE_INPUTS, GradeInputs, fmtKg, gradeInputsFrom, gradesPayload, previewGrading } from './grading'
+import { locale } from '../../i18n'
 
 import { tr } from '../../i18n'
 /** A label with its explanation on hover and for screen readers */
@@ -21,16 +23,25 @@ function Hint({ children, text }: { children: React.ReactNode; text: string }) {
 function GradeDistribution({ g }: { g: BatchGrading }) {
   const total = g.harvested_kg || 1
   const sortedOut = g.rejected_at_sorting_kg ?? 0
+  const pending = g.pending_classification_kg ?? 0
+  const share = (kg: number) => Math.round((kg / total) * 10000) / 100
   return (
     <div>
       <div className="flex h-3 w-full overflow-hidden rounded-full bg-gray-100 gap-px" role="img"
-        aria-label={[...g.grades.map((r) => tr("Grade {0} {1}", r.grade, fmtKg(r.quantity_kg))), tr("Non-marketable {0}", fmtKg(sortedOut))].join(', ')}>
+        aria-label={[
+          ...g.grades.map((r) => tr("Grade {0} {1}", r.grade, fmtKg(r.quantity_kg))),
+          tr("Damaged / Rejected {0}", fmtKg(sortedOut)),
+          tr("Pending {0}", fmtKg(pending)),
+        ].join(', ')}>
         {g.grades.filter((r) => r.quantity_kg > 0).map((r) => (
           <div key={r.grade} className={GRADE_META[r.grade].dot} style={{ width: `${(r.quantity_kg / total) * 100}%` }}
             title={tr("Grade {0}: {1}", r.grade, fmtKg(r.quantity_kg))} />
         ))}
         {sortedOut > 0 && (
-          <div className="bg-gray-500" style={{ width: `${(sortedOut / total) * 100}%` }} title={tr("Non-marketable: {0}", fmtKg(sortedOut))} />
+          <div className={REJECTED_DOT} style={{ width: `${(sortedOut / total) * 100}%` }} title={tr("Damaged / Rejected: {0}", fmtKg(sortedOut))} />
+        )}
+        {pending > 0 && (
+          <div className={PENDING_DOT} style={{ width: `${(pending / total) * 100}%` }} title={tr("Pending classification: {0}", fmtKg(pending))} />
         )}
       </div>
       <table className="w-full mt-3 text-sm">
@@ -62,12 +73,24 @@ function GradeDistribution({ g }: { g: BatchGrading }) {
             <tr className="border-t border-gray-100">
               <td className="py-2">
                 <span className="inline-flex items-center gap-2 font-medium text-gray-900">
-                  <span className="h-2.5 w-2.5 rounded-sm bg-gray-500" aria-hidden />{tr("Non-marketable")}
+                  <span className={`h-2.5 w-2.5 rounded-sm ${REJECTED_DOT}`} aria-hidden />{tr("Damaged / Rejected")}
                 </span>
               </td>
-              <td className="py-2 text-xs text-gray-600">{tr("Sorted out, logged as waste")}</td>
+              <td className="py-2 text-xs text-gray-600">{tr("Not marketable")}</td>
               <td className="py-2 text-right tabular-nums font-medium text-gray-900">{fmtKg(sortedOut)}</td>
-              <td className="py-2 text-right tabular-nums text-gray-600">{Math.round((sortedOut / total) * 10000) / 100}%</td>
+              <td className="py-2 text-right tabular-nums text-gray-600">{share(sortedOut)}%</td>
+            </tr>
+          )}
+          {pending > 0 && (
+            <tr className="border-t border-gray-100">
+              <td className="py-2">
+                <span className="inline-flex items-center gap-2 font-medium text-gray-900">
+                  <span className={`h-2.5 w-2.5 rounded-sm ${PENDING_DOT}`} aria-hidden />{tr("Pending classification")}
+                </span>
+              </td>
+              <td className="py-2 text-xs text-amber-800">{tr("Not graded yet")}</td>
+              <td className="py-2 text-right tabular-nums font-medium text-gray-900">{fmtKg(pending)}</td>
+              <td className="py-2 text-right tabular-nums text-gray-600">{share(pending)}%</td>
             </tr>
           )}
         </tbody>
@@ -79,24 +102,29 @@ function GradeDistribution({ g }: { g: BatchGrading }) {
 function YieldFigures({ g }: { g: BatchGrading }) {
   const deducted = g.spoilage_kg > 0 || g.rejected_kg > 0
   const notMarketable = (g.non_marketable_kg ?? 0) + g.spoilage_kg + g.rejected_kg
+  const pending = g.pending_classification_kg ?? 0
   const cards = [
     {
-      name: tr("Marketable quantity"), value: fmtKg(g.marketable_kg),
-      hint: tr("Physical stock that can be sold: the marketable grades minus spoilage and rejection. Transport is allocated from this."),
+      name: tr("Marketable"), value: fmtKg(g.marketable_kg),
+      hint: tr("Grades counted as marketable (AA to D under the farm policy), minus spoilage and rejection recorded later. Transport is allocated from this."),
       strong: true,
     },
     {
-      name: tr("Non-marketable"), value: fmtKg(notMarketable),
-      hint: tr("Fruit sorted out as non-marketable, spoiled or rejected later, plus any grade the farm policy excludes. Each kilogram is counted once."),
+      name: tr("Rejected"), value: fmtKg(notMarketable),
+      hint: tr("Damaged / rejected at sorting, spoiled or rejected later, plus any grade the farm policy excludes. Each kilogram is counted once."),
+    },
+    {
+      name: tr("Pending"), value: fmtKg(pending),
+      hint: tr("Harvested but not classified yet. Neither marketable nor a loss until it is graded."),
     },
     {
       name: tr("Marketable yield"), value: `${g.marketable_yield_percent}%`,
-      hint: tr("Marketable quantity as a share of the harvested weight. A ratio, not a weight."),
+      hint: tr("Marketable ÷ total harvested × 100. A ratio, not a weight."),
     },
   ]
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {cards.map((c) => (
           <div key={c.name} className={`rounded-xl px-4 py-3 ${c.strong ? 'bg-green-800 text-white' : 'bg-white border border-gray-200'}`}>
             <p className={`text-xs font-medium uppercase tracking-wide ${c.strong ? 'text-green-50' : 'text-gray-600'}`}>
@@ -106,11 +134,12 @@ function YieldFigures({ g }: { g: BatchGrading }) {
           </div>
         ))}
       </div>
-      {(deducted || (g.non_marketable_kg ?? 0) > 0) && (
+      {(deducted || pending > 0 || (g.non_marketable_kg ?? 0) > 0) && (
         <dl className="rounded-lg border border-gray-200 px-4 py-2 text-sm">
           {([
             [tr("Harvested"), fmtKg(g.harvested_kg)],
-            (g.rejected_at_sorting_kg ?? 0) > 0 ? [tr("Non-marketable at sorting"), `− ${fmtKg(g.rejected_at_sorting_kg ?? 0)}`] : null,
+            (g.rejected_at_sorting_kg ?? 0) > 0 ? [tr("Damaged / rejected at sorting"), `− ${fmtKg(g.rejected_at_sorting_kg ?? 0)}`] : null,
+            pending > 0 ? [tr("Pending classification"), `− ${fmtKg(pending)}`] : null,
             (g.non_marketable_kg ?? 0) > 0 ? [tr("Excluded grades"), `− ${fmtKg(g.non_marketable_kg ?? 0)}`] : null,
             g.spoilage_kg > 0 ? [tr("Spoiled"), `− ${fmtKg(g.spoilage_kg)}`] : null,
             (g.rejected_after_grading_kg ?? 0) > 0 ? [tr("Rejected after grading"), `− ${fmtKg(g.rejected_after_grading_kg ?? 0)}`] : null,
@@ -147,10 +176,91 @@ function PolicyNote({ g }: { g: BatchGrading }) {
   )
 }
 
-/** Grading & Yield tab of the batch details page */
-export default function GradingPanel({ batchId, grading, onSaved }: {
-  batchId: number; grading: BatchGrading; onSaved: () => void
+const fmtDate = (iso: string) =>
+  new Date(`${iso}T00:00:00`).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' })
+
+const panelInput = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 bg-white'
+const panelLabel = 'block text-xs font-semibold text-gray-600 mb-1'
+
+/** Optional measurements recorded by the farmer, with an editor */
+function QualityMeasurements({ batch, onSaved }: { batch: Harvest; onSaved: () => void }) {
+  const [editing, setEditing] = useState(false)
+  const [values, setValues] = useState<QualityInputs>(qualityInputsFrom(batch))
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const notRecorded = <span className="font-normal text-gray-400">{tr("Not recorded")}</span>
+  const items: [string, React.ReactNode][] = [
+    [tr("Maturity index"), batch.maturity_index || notRecorded],
+    [tr("Brix"), batch.brix != null ? `${batch.brix} °Brix` : notRecorded],
+    [tr("Hormone application date"), batch.hormone_application_date ? fmtDate(batch.hormone_application_date) : notRecorded],
+  ]
+  // The old 0-10 ripeness is shown only on records that have it
+  if (batch.ripeness_level != null) items.push([tr("Ripeness (legacy 0–10)"), `${batch.ripeness_level} / 10`])
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const problem = qualityError(values, batch.harvest_date)
+    if (problem) return setError(problem)
+    setSaving(true)
+    setError(null)
+    try {
+      await apiClient.updateHarvest(batch.id, qualityPayload(values, 'update'))
+      setEditing(false)
+      onSaved()
+    } catch (err) {
+      setError(apiErrorMessage(err, tr("Could not save the quality measurements")))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3 mb-2">
+        <p className="text-sm font-semibold text-gray-900">{tr("Quality measurements")}</p>
+        {!editing && (
+          <button onClick={() => { setValues(qualityInputsFrom(batch)); setError(null); setEditing(true) }}
+            className="inline-flex items-center gap-1 text-xs font-medium text-green-700 hover:underline">
+            <Pencil size={12} /> {tr("Edit")}
+          </button>
+        )}
+      </div>
+      {editing ? (
+        <form onSubmit={save} className="space-y-3 rounded-xl border border-gray-200 p-4">
+          <QualityFields values={values} onChange={setValues} harvestDate={batch.harvest_date}
+            idPrefix={`batch-${batch.id}-quality`} inputCls={panelInput} labelCls={panelLabel} />
+          {error && <p className="flex gap-2 text-sm text-red-700"><AlertTriangle size={15} className="shrink-0 mt-0.5" />{error}</p>}
+          <div className="flex gap-2 justify-end">
+            <button type="button" onClick={() => setEditing(false)}
+              className="px-4 py-2 border border-gray-200 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-50">{tr("Cancel")}</button>
+            <button type="submit" disabled={saving}
+              className="px-4 py-2 bg-green-700 hover:bg-green-800 text-white rounded-lg text-sm font-medium disabled:opacity-60">
+              {saving ? tr("Saving…") : tr("Save")}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <dl className="grid grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-3 rounded-xl border border-gray-200 px-4 py-3">
+          {items.map(([name, value]) => (
+            <div key={name} className="min-w-0">
+              <dt className="text-xs text-gray-500">{name}</dt>
+              <dd className="text-sm font-medium text-gray-900 mt-0.5 tabular-nums">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <p className="mt-1.5 text-[11px] text-gray-500">
+        {tr("Recorded for reference only. They are not used to grade fruit or to generate harvest recommendations.")}
+      </p>
+    </div>
+  )
+}
+
+/** Quality & Grading tab of the batch details page */
+export default function GradingPanel({ batch, grading, onSaved }: {
+  batch: Harvest; grading: BatchGrading; onSaved: () => void
 }) {
+  const batchId = batch.id
   const [editing, setEditing] = useState(false)
   const [values, setValues] = useState<GradeInputs>({ ...EMPTY_GRADE_INPUTS })
   const [nonMarketable, setNonMarketable] = useState('')
@@ -195,7 +305,7 @@ export default function GradingPanel({ batchId, grading, onSaved }: {
   const editor = editing && (
     <form onSubmit={save} className="space-y-3 rounded-xl border border-gray-200 p-4">
       <p className="text-sm font-semibold text-gray-900">{graded ? tr("Edit grade quantities") : tr("Record grade quantities")}</p>
-      <p className="text-xs text-gray-600">{tr("The grades and non-marketable fruit must add up to the")} {fmtKg(grading.harvested_kg)} {tr("harvested.")}</p>
+      <p className="text-xs text-gray-600">{tr("The grades and damaged / rejected fruit may not exceed the {0} harvested; anything left stays pending.", fmtKg(grading.harvested_kg))}</p>
       <GradingFields total={total} values={values} onChange={setValues} idPrefix={`batch-${batchId}-grade`}
         nonMarketable={nonMarketable} onNonMarketableChange={setNonMarketable} reason={reason} onReasonChange={setReason} />
       {error && (
@@ -224,7 +334,7 @@ export default function GradingPanel({ batchId, grading, onSaved }: {
             </p>
             <p className="text-sm text-gray-600 mt-1">
               {legacy
-                ? tr("This batch was recorded before grade quantities were introduced, so no A–D breakdown exists. Its marketable quantity uses Harvested − Spoilage − Rejected and is not included in grade-based yield figures.")
+                ? tr("This batch was recorded before grade quantities were introduced, so no grade breakdown exists. Its marketable quantity uses Harvested − Spoilage − Rejected and is not included in grade-based yield figures.")
                 : tr("No grade quantities have been recorded. Missing grades are not counted as poor quality; the batch is left out of grade-based yield figures until it is graded.")}
             </p>
             <p className="text-sm text-gray-900 mt-2">
@@ -240,6 +350,7 @@ export default function GradingPanel({ batchId, grading, onSaved }: {
           )}
         </div>
         {editor}
+        <QualityMeasurements batch={batch} onSaved={onSaved} />
       </div>
     )
   }
@@ -259,6 +370,7 @@ export default function GradingPanel({ batchId, grading, onSaved }: {
       </div>
       {editor}
       <YieldFigures g={grading} />
+      <QualityMeasurements batch={batch} onSaved={onSaved} />
       <PolicyNote g={grading} />
     </div>
   )

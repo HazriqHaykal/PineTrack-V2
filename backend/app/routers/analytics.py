@@ -21,6 +21,8 @@ router = APIRouter()
 
 DEFAULT_SETTINGS = {
     "farm_name": "PineTrack Farm",
+    # Where buyers collect; shown on every buyer pickup
+    "farm_location": "",
     "timezone": "Asia/Kuala_Lumpur",
     "language": "English",
     "notifications": {},
@@ -30,6 +32,7 @@ DEFAULT_SETTINGS = {
 
 class SettingsUpdate(BaseModel):
     farm_name: str = Field(..., min_length=1, max_length=100)
+    farm_location: str = Field("", max_length=150)
     timezone: str = Field(..., max_length=50)
     language: str = Field(..., max_length=30)
     notifications: Dict[str, bool] = {}
@@ -87,7 +90,12 @@ def update_settings(
         row = AppSetting()
         db.add(row)
 
-    row.data = json.dumps(data.model_dump())
+    # Merge, so data kept here by other features (e.g. waste recovery rates) is not lost
+    try:
+        stored = json.loads(row.data or "{}")
+    except ValueError:
+        stored = {}
+    row.data = json.dumps({**stored, **data.model_dump()})
     db.commit()
     return data
 
@@ -97,16 +105,18 @@ EXPORT_TABLES = {
     "users": (User, ["id", "username", "email", "full_name", "role", "is_active", "created_at"]),
     "harvest": (Harvest, [
         "id", "batch_number", "user_id", "field_name", "harvest_date", "quantity_kg", "quality_grade",
-        "ripeness_level", "harvest_status", "spoilage_kg", "rejected_kg", "marketable_yield_kg",
-        "marketable_yield_percent", "grading_basis", "grading_policy_version", "notes", "created_at",
+        "ripeness_level", "maturity_index", "hormone_application_date", "brix", "harvest_status", "spoilage_kg", "rejected_kg", "marketable_yield_kg",
+        "marketable_yield_percent", "grading_basis", "sorted_out_kg", "pending_classification_kg",
+        "grading_policy_version", "notes", "created_at",
     ]),
     "harvest_grades": (HarvestGrade, [
         "id", "harvest_id", "grade", "quantity_kg", "is_marketable", "policy_id", "created_at", "updated_at",
     ]),
     "marketability_policies": (MarketabilityPolicy, ["id", "marketable_grades", "note", "created_by", "created_at"]),
     "transport": (Transport, [
-        "id", "harvest_id", "batch_number", "driver_id", "driver_name", "vehicle_number", "destination",
-        "scheduled_date", "actual_delivery", "cargo_weight_kg", "status", "notes", "created_at",
+        "id", "arrangement_type", "harvest_id", "batch_number", "buyer_name", "buyer_contact", "driver_id",
+        "driver_name", "vehicle_number", "destination", "scheduled_date", "actual_delivery", "cargo_weight_kg",
+        "actual_quantity_kg", "completed_at", "confirmed_by_id", "confirmation_notes", "status", "notes", "created_at",
     ]),
     "waste": (Waste, [
         "id", "harvest_id", "batch_number", "user_id", "waste_type", "quantity_kg", "waste_date",

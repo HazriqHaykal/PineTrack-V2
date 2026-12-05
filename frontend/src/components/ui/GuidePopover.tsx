@@ -31,7 +31,7 @@ export default function GuidePopover({ title = tr("Status guide"), sections }: {
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border text-sm font-medium whitespace-nowrap transition-colors ${
+        className={`inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border shadow-sm text-sm font-medium whitespace-nowrap transition-colors ${
           open ? 'border-green-600 bg-green-50 text-green-800' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
         }`}
       >

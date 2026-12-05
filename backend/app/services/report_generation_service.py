@@ -127,20 +127,25 @@ class ReportGenerationService:
                 "delivery_rate": 0,
                 "transports_list": []
             }
-        
-        status_count = {}
-        for t in transports:
-            status_count[t.status] = status_count.get(t.status, 0) + 1
-        
-        delivered = status_count.get('delivered', 0)
-        delivery_rate = (delivered / len(transports) * 100) if transports else 0
-        
+
+        # Buyer pickups and farm deliveries are counted separately
+        pickups = [t for t in transports if t.arrangement_type == "buyer_pickup"]
+        deliveries = [t for t in transports if t.arrangement_type != "buyer_pickup"]
+        live_deliveries = [t for t in deliveries if t.status != "cancelled"]
+        delivered = sum(1 for t in deliveries if t.status == "delivered")
+        delivery_rate = (delivered / len(live_deliveries) * 100) if live_deliveries else 0
+        collected = [t for t in pickups if t.status == "collected"]
+
         return {
             "total_transports": len(transports),
-            "delivered_count": status_count.get('delivered', 0),
-            "in_transit_count": status_count.get('in_transit', 0),
-            "pending_count": status_count.get('pending', 0),
+            "delivered_count": delivered,
+            "in_transit_count": sum(1 for t in deliveries if t.status == "in_transit"),
+            "pending_count": sum(1 for t in deliveries if t.status == "pending"),
             "delivery_rate": round(delivery_rate, 1),
+            "pickup_scheduled_count": sum(1 for t in pickups if t.status in ("pending", "ready")),
+            "pickup_collected_count": len(collected),
+            "pickup_planned_kg": round(sum(t.cargo_weight_kg or 0 for t in collected), 1),
+            "pickup_collected_kg": round(sum(t.actual_quantity_kg or 0 for t in collected), 1),
             "transports_list": transports
         }
     
@@ -248,6 +253,8 @@ class ReportGenerationService:
             ])
             for g, amount in grading["grade_kg"].items():
                 rows.append([f"Grade {g} quantity", f"{amount:g} kg ({grading['grade_percent'][g]}%)"])
+            if grading["pending_kg"]:
+                rows.append(["Pending classification", f"{grading['pending_kg']:g} kg (not yet graded, not marketable)"])
         excluded = grading["legacy_batches"] + grading["ungraded_batches"]
         if excluded:
             rows.append(["Excluded from graded yield", f"{grading['legacy_batches']} legacy, "
@@ -274,11 +281,14 @@ class ReportGenerationService:
     def _transport_section(cls, db: Session, days: int, styles, detailed: bool) -> list:
         stats = cls.get_transport_stats(db, days)
         rows = [
-            ["Total Transports", str(stats['total_transports'])],
-            ["Delivered", str(stats['delivered_count'])],
-            ["In Transit", str(stats['in_transit_count'])],
-            ["Pending", str(stats['pending_count'])],
-            ["Delivery Rate", f"{stats['delivery_rate']}%"],
+            ["Total Arrangements", str(stats['total_transports'])],
+            ["Buyer Pickups Scheduled", str(stats.get('pickup_scheduled_count', 0))],
+            ["Buyer Collections Completed", str(stats.get('pickup_collected_count', 0))],
+            ["Collected vs Planned", f"{stats.get('pickup_collected_kg', 0):g} kg of {stats.get('pickup_planned_kg', 0):g} kg"],
+            ["Farm Deliveries Scheduled", str(stats['pending_count'])],
+            ["Farm Deliveries In Transit", str(stats['in_transit_count'])],
+            ["Farm Deliveries Completed", str(stats['delivered_count'])],
+            ["Delivery Rate (farm deliveries)", f"{stats['delivery_rate']}%"],
         ]
         elements = [
             Paragraph("Transport &amp; Logistics", styles['heading']),
@@ -287,9 +297,12 @@ class ReportGenerationService:
         ]
         if detailed and stats["transports_list"]:
             elements.append(cls._detail_table(
-                ["Destination", "Driver", "Vehicle", "Date", "Cargo (kg)", "Status"],
-                [[t.destination, t.driver_name or "-", t.vehicle_number or "-", str(t.scheduled_date),
-                  f"{t.cargo_weight_kg:g}" if t.cargo_weight_kg else "-", t.status]
+                ["Type", "Buyer / Destination", "Vehicle", "Date", "Planned (kg)", "Actual (kg)", "Status"],
+                [["Pickup" if t.arrangement_type == "buyer_pickup" else "Delivery",
+                  (t.buyer_name or "-") if t.arrangement_type == "buyer_pickup" else t.destination,
+                  t.vehicle_number or "-", str(t.scheduled_date),
+                  f"{t.cargo_weight_kg:g}" if t.cargo_weight_kg else "-",
+                  f"{t.fulfilled_kg:g}" if t.fulfilled_kg is not None else "-", t.status]
                  for t in stats["transports_list"]]
             ))
             elements.append(Spacer(1, 0.3*inch))

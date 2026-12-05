@@ -15,6 +15,7 @@ import { authService } from '../services/auth'
 import { BatchDetails as BatchDetailsData, BatchEventList, BatchLifecycle, BatchQuantities } from '../types'
 import AppSelect from '../components/ui/AppSelect'
 
+import { causeLabel, handlingLabel, stageLabel } from '../components/waste/wasteMeta'
 import { tr, trEnum, locale } from '../i18n'
 // ── Presentation maps ────────────────────────────────────────────────────────
 
@@ -65,12 +66,12 @@ function KpiCards({ q }: { q: BatchQuantities }) {
     },
     {
       name: tr("Reserved / Allocated"), value: q.reserved_kg,
-      sub: q.in_transit_kg ? tr("{0} on the road", kg(q.in_transit_kg)) : tr("Awaiting dispatch"),
-      hint: tr("Held by pending or in-transit transports."),
+      sub: q.in_transit_kg ? tr("{0} on the road", kg(q.in_transit_kg)) : tr("Awaiting collection or dispatch"),
+      hint: tr("Held by scheduled pickups and deliveries that are not yet completed."),
     },
     {
       name: tr("Available"), value: q.available_kg,
-      sub: q.withheld_kg ? tr("{0} withheld (rejected)", kg(q.withheld_kg)) : tr("{0} already delivered", kg(q.delivered_kg)),
+      sub: q.withheld_kg ? tr("{0} withheld (rejected)", kg(q.withheld_kg)) : tr("{0} already collected or delivered", kg(q.fulfilled_kg ?? q.delivered_kg)),
       hint: tr("Marketable stock not yet reserved or delivered; free to allocate."),
       highlight: true,
     },
@@ -134,7 +135,7 @@ function LifecycleStepper({ lifecycle }: { lifecycle: BatchLifecycle }) {
           const done = i < currentIdx || (i === currentIdx && finished)
           const isCurrent = i === currentIdx
           const rejected = isCurrent && stage === 'rejected'
-          const name = isCurrent && lifecycle.code === 'partially_delivered' ? tr("Part Delivered") : meta.label
+          const name = isCurrent && lifecycle.code === 'partially_delivered' ? tr("Part Fulfilled") : meta.label
           return (
             <li key={stage} className="relative flex flex-1 flex-col items-center text-center min-w-0"
               aria-current={isCurrent ? 'step' : undefined}>
@@ -265,9 +266,10 @@ function LedgerRow({ color, name, hint, value, sign, strong }: {
 function Quantities({ q, yieldPercent }: { q: BatchQuantities; yieldPercent: number }) {
   // Each kilogram of the harvest sits in exactly one segment, so the bar never double counts
   const usage = [
-    { name: tr("Delivered"),          value: q.delivered_kg,  color: 'bg-green-700', hint: tr("Cargo of transports marked delivered.") },
-    { name: tr("In transit"),         value: q.in_transit_kg, color: 'bg-blue-500',  hint: tr("Cargo of transports currently on the road.") },
-    { name: tr("Reserved, pending"),  value: q.pending_kg,    color: 'bg-amber-500', hint: tr("Cargo of transports booked but not yet dispatched.") },
+    { name: tr("Collected by buyers"), value: q.collected_kg ?? 0, color: 'bg-green-800', hint: tr("Actual quantity of buyer pickups confirmed as collected.") },
+    { name: tr("Delivered"),          value: q.delivered_kg,  color: 'bg-green-600', hint: tr("Cargo of farm deliveries marked delivered.") },
+    { name: tr("In transit"),         value: q.in_transit_kg, color: 'bg-blue-500',  hint: tr("Cargo of farm deliveries currently on the road.") },
+    { name: tr("Reserved, scheduled"), value: q.pending_kg,   color: 'bg-amber-500', hint: tr("Planned quantity of pickups and deliveries not yet collected or dispatched.") },
     { name: tr("Available"),          value: q.available_kg,  color: 'bg-teal-500',  hint: tr("Free to allocate to a new transport.") },
     ...(q.withheld_kg > 0
       ? [{ name: tr("Withheld"), value: q.withheld_kg, color: 'bg-gray-500', hint: tr("Marketable on paper, but the batch was rejected at grading, so it cannot be allocated.") }]
@@ -280,7 +282,10 @@ function Quantities({ q, yieldPercent }: { q: BatchQuantities; yieldPercent: num
           ? [{ name: tr("Excluded grades"), value: q.non_marketable_kg, color: 'bg-gray-500', hint: tr("Grades the farm marketability policy does not sell.") }]
           : []),
         ...(q.rejected_at_sorting_kg > 0
-          ? [{ name: tr("Non-marketable at sorting"), value: q.rejected_at_sorting_kg, color: 'bg-gray-500', hint: tr("Fruit sorted out as unsellable at harvest; logged in Waste Management.") }]
+          ? [{ name: tr("Damaged / rejected at sorting"), value: q.rejected_at_sorting_kg, color: 'bg-gray-600', hint: tr("Fruit the farmer sorted out as unsellable when grading. Counted once; a waste record only classifies it.") }]
+          : []),
+        ...(q.pending_classification_kg > 0
+          ? [{ name: tr("Pending classification"), value: q.pending_classification_kg, color: 'bg-gray-300', hint: tr("Harvested but not graded yet. Not marketable until it is classified.") }]
           : []),
         { name: tr("Spoiled"),  value: q.spoilage_kg, color: 'bg-orange-500', hint: tr("Graded fruit found spoiled.") },
         { name: tr("Rejected after grading"), value: Math.round((q.rejected_kg - q.rejected_at_sorting_kg) * 100) / 100, color: 'bg-red-600', hint: tr("Graded fruit rejected later.") },
@@ -332,7 +337,7 @@ function Quantities({ q, yieldPercent }: { q: BatchQuantities; yieldPercent: num
         <div>
           <p className="text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">{tr("How marketable stock is used")}</p>
           {usage.map((u) => <LedgerRow key={u.name} color={u.color} name={u.name} hint={u.hint} value={u.value} />)}
-          <LedgerRow strong name="Dispatched so far" hint={tr("In transit plus delivered: everything that has left the farm.")}
+          <LedgerRow strong name={tr("Left the farm so far")} hint={tr("Collected, delivered and in transit: everything that has left the farm.")}
             value={q.dispatched_kg} />
         </div>
       </div>
@@ -420,7 +425,8 @@ function RelatedRecords({ details, isAdmin }: { details: BatchDetailsData; isAdm
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-gray-900 capitalize truncate">{label(w.waste_type)}</p>
               <p className="text-xs text-gray-400 truncate capitalize">
-                {w.waste_date} · {label(w.classification)}{w.disposal_method ? ` · ${trEnum(w.disposal_method)}` : ''}
+                {w.waste_date}{w.loss_cause ? ` · ${causeLabel(w.loss_cause)}` : ''}{w.loss_stage ? ` · ${stageLabel(w.loss_stage)}` : ''}
+                {handlingLabel(w) ? ` · ${handlingLabel(w)}` : ''}
               </p>
             </div>
             <span className="text-sm font-semibold text-gray-900 whitespace-nowrap shrink-0">{kg(w.quantity_kg)}</span>
@@ -511,12 +517,12 @@ export default function BatchDetails() {
     const meta: [string, React.ReactNode][] = [
       [tr("Field"), batch.field_name],
       [tr("Harvest date"), formatDate(batch.harvest_date)],
-      [tr("Ripeness"), batch.ripeness_level != null ? `${batch.ripeness_level} / 10` : tr("Not recorded")],
+      [tr("Maturity index"), batch.maturity_index || tr("Not recorded")],
       [tr("Recorded by"), details.created_by || tr("Unknown")],
     ]
     const tabLabels: Record<Tab, string> = {
       journey: tr("Journey"),
-      grading: tr("Grading & Yield"),
+      grading: tr("Quality & Grading"),
       quantities: tr("Quantities"),
       records: tr("Related Records ({0})", transports.items.length + waste.items.length),
     }
@@ -577,7 +583,7 @@ export default function BatchDetails() {
           </div>
           <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="p-5">
             {tab === 'journey' && <Journey batchId={batch.id} refreshKey={refreshKey} lifecycle={lifecycle} />}
-            {tab === 'grading' && <GradingPanel batchId={batch.id} grading={details.grading} onSaved={refresh} />}
+            {tab === 'grading' && <GradingPanel batch={batch} grading={details.grading} onSaved={refresh} />}
             {tab === 'quantities' && <Quantities q={quantities} yieldPercent={batch.marketable_yield_percent} />}
             {tab === 'records' && <RelatedRecords details={details} isAdmin={isAdmin} />}
           </div>

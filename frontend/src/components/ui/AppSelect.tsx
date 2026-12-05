@@ -73,12 +73,12 @@ function bottomObstruction(): number {
 
 export const selectTriggerCls = (size: 'md' | 'sm', invalid: boolean, highlighted = false) =>
   [
-    'group inline-flex w-full items-center justify-between gap-2 rounded-lg border bg-white text-left text-gray-900',
+    'group inline-flex w-full items-center justify-between gap-2 border bg-white text-left text-gray-900',
     'focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 focus-visible:border-transparent',
     'data-[state=open]:ring-2 data-[state=open]:ring-green-600 data-[state=open]:border-transparent',
     'disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-500 transition-colors',
     'data-[placeholder]:text-gray-400',
-    size === 'sm' ? 'h-9 px-3 text-sm' : 'min-h-[44px] px-3.5 py-2 text-sm',
+    size === 'sm' ? 'h-10 px-3.5 text-sm rounded-xl shadow-sm' : 'min-h-[44px] px-3.5 py-2 text-sm rounded-lg',
     invalid ? 'border-red-400' : highlighted ? 'border-green-600' : 'border-gray-200 hover:border-gray-300',
   ].join(' ')
 

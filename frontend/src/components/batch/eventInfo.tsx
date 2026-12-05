@@ -1,7 +1,7 @@
 import React from 'react'
 import {
   AlertTriangle, ArrowRightLeft, Ban, ClipboardCheck, History, Navigation, PackageCheck, Pencil, Recycle,
-  RefreshCw, Scale, Sprout, Trash2, Truck, Unlink, XCircle,
+  RefreshCw, Scale, Sprout, Store, Trash2, Truck, Unlink, XCircle,
 } from 'lucide-react'
 
 import { tr, trEnum } from '../../i18n'
@@ -20,6 +20,8 @@ export const EVENT_INFO: Record<string, { title: string; icon: React.ElementType
   transport_unlinked:       { title: tr("Transport Unlinked"),         icon: Unlink,         tone: 'bg-gray-100 text-gray-600' },
   transport_dispatched:     { title: tr("Transport Dispatched"),       icon: Navigation,     tone: 'bg-blue-100 text-blue-700' },
   transport_delivered:      { title: tr("Delivery Completed"),         icon: PackageCheck,   tone: 'bg-emerald-100 text-emerald-700' },
+  transport_collected:      { title: tr("Collected by Buyer"),         icon: Store,          tone: 'bg-emerald-100 text-emerald-700' },
+  transport_ready:          { title: tr("Ready for Collection"),       icon: PackageCheck,   tone: 'bg-teal-100 text-teal-700' },
   transport_cancelled:      { title: tr("Transport Cancelled"),        icon: Ban,            tone: 'bg-gray-100 text-gray-600' },
   transport_status_changed: { title: tr("Transport Status Changed"),   icon: RefreshCw,      tone: 'bg-blue-100 text-blue-700' },
   transport_removed:        { title: tr("Transport Deleted"),          icon: Trash2,         tone: 'bg-red-100 text-red-700' },

@@ -14,7 +14,10 @@ type GradedFields = Pick<Harvest, 'quality_grade' | 'grading_basis' | 'grade_qua
 export default function GradeSummary({ harvest }: { harvest: GradedFields }) {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
   const q = harvest.grade_quantities
-  const present = q ? GRADES.filter((g) => q[g] > 0) : []
+  // Only stored grades: an A-D batch from before grade AA has no AA entry
+  const kgOf = (g: GradeLetter) => q?.[g] ?? 0
+  const stored = q ? GRADES.filter((g) => q[g] != null) : []
+  const present = stored.filter((g) => kgOf(g) > 0)
 
   if (harvest.grading_basis !== 'grade_based' || !q || present.length <= 1) {
     return (
@@ -32,8 +35,8 @@ export default function GradeSummary({ harvest }: { harvest: GradedFields }) {
     // Fixed position, so the table's scroll container cannot clip it
     setPos({ x: Math.min(r.left, window.innerWidth - 248), y: r.bottom + 6 })
   }
-  const total = present.reduce((s, g) => s + q[g], 0)
-  const label = GRADES.map((g) => tr("Grade {0} {1}", g, fmtKg(q[g]))).join(', ')
+  const total = present.reduce((s, g) => s + kgOf(g), 0)
+  const label = stored.map((g) => tr("Grade {0} {1}", g, fmtKg(kgOf(g)))).join(', ')
 
   return (
     <span
@@ -50,7 +53,7 @@ export default function GradeSummary({ harvest }: { harvest: GradedFields }) {
       </span>
       <span className="flex h-1 w-full min-w-[72px] overflow-hidden rounded-full bg-gray-100" aria-hidden>
         {present.map((g) => (
-          <span key={g} className={GRADE_META[g].dot} style={{ width: `${(q[g] / total) * 100}%` }} />
+          <span key={g} className={GRADE_META[g].dot} style={{ width: `${(kgOf(g) / total) * 100}%` }} />
         ))}
       </span>
       {pos && (
@@ -59,14 +62,14 @@ export default function GradeSummary({ harvest }: { harvest: GradedFields }) {
           style={{ left: pos.x, top: pos.y }}
           className="fixed z-50 w-60 rounded-lg border border-gray-200 bg-white p-3 text-xs shadow-lg"
         >
-          {GRADES.map((g: GradeLetter) => (
+          {stored.map((g: GradeLetter) => (
             <span key={g} className="flex items-center gap-2 py-0.5">
               <span className={`h-2 w-2 rounded-full ${GRADE_META[g].dot}`} />
               <span className="text-gray-700">{tr("Grade")} {g}</span>
               {harvest.marketable_grades && !harvest.marketable_grades.includes(g) && (
                 <span className="text-[11px] text-red-700">{tr("non-marketable")}</span>
               )}
-              <span className="ml-auto font-semibold text-gray-900 tabular-nums">{fmtKg(q[g])}</span>
+              <span className="ml-auto font-semibold text-gray-900 tabular-nums">{fmtKg(kgOf(g))}</span>
             </span>
           ))}
         </span>

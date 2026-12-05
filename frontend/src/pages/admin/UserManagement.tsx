@@ -127,7 +127,7 @@ export default function UserManagement() {
       </div>
 
       {/* Toolbar */}
-      <div className="bg-white rounded-xl border border-gray-100 shadow-sm">
+      <div className="bg-white rounded-2xl border border-gray-100 shadow-sm">
         <div className="flex flex-wrap items-center gap-3 p-4 border-b border-gray-100">
           <div className="flex items-center gap-2 bg-gray-50 rounded-lg px-3 py-2 flex-1 min-w-48">
             <Search size={14} className="text-gray-400" />
@@ -154,7 +154,7 @@ export default function UserManagement() {
           </div>
           <button
             onClick={() => { setFormError(''); setShowCreate(true) }}
-            className="flex items-center gap-2 bg-green-700 hover:bg-green-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
+            className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors disabled:opacity-60"
           >
             <Plus size={15} /> {tr("Add User")}
           </button>
@@ -164,7 +164,7 @@ export default function UserManagement() {
         <div className="overflow-x-auto min-h-[16rem]">
           <table className="w-full">
             <thead>
-              <tr className="text-[11px] text-gray-500 uppercase tracking-wide border-b border-gray-50">
+              <tr className="text-xs text-gray-700 uppercase tracking-wide border-b border-green-100 bg-green-50/60">
                 <th className="text-left px-4 py-3 font-semibold">{tr("User")}</th>
                 <th className="text-left px-4 py-3 font-semibold">{tr("Role")}</th>
                 <th className="text-left px-4 py-3 font-semibold">{tr("Status")}</th>

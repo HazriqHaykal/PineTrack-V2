@@ -77,20 +77,20 @@ export default function AIInsights() {
       <div className="space-y-5 max-w-[1100px]">
         <header className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-gray-900">{showHistory ? tr("Activity History") : tr("PineTrack Agent")}</h1>
-            <p className="text-sm text-gray-500 mt-0.5">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{showHistory ? tr("Activity History") : tr("PineTrack Agent")}</h1>
+            <p className="text-sm sm:text-base text-gray-500 mt-1">
               {showHistory ? tr("Past agent answers and how often each tool is used.") : tr("Advice from your Sulur Inventory and Post-Harvest records.")}
             </p>
           </div>
           <div className="flex items-center gap-3">
             {showHistory ? (
               <button onClick={() => setView(false)}
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-gray-200 bg-white text-sm font-medium text-gray-800 hover:bg-gray-50">
+                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-gray-200 bg-white shadow-sm text-sm font-medium text-gray-800 hover:bg-gray-50">
                 <ArrowLeft size={15} strokeWidth={1.75} /> {tr("Back to Agent")}
               </button>
             ) : (
               <button onClick={() => setView(true)}
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-gray-200 bg-white text-sm font-medium text-gray-800 hover:bg-gray-50">
+                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-gray-200 bg-white shadow-sm text-sm font-medium text-gray-800 hover:bg-gray-50">
                 <History size={15} strokeWidth={1.75} /> {tr("Activity History")}
               </button>
             )}

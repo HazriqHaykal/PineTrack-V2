@@ -1,4 +1,4 @@
-import { BatchSummary, Harvest, Transport } from '../../types'
+import { ArrangementType, BatchSummary, Harvest, Transport } from '../../types'
 import { isLockedDelivery } from './TransportStatus'
 
 import { tr } from '../../i18n'
@@ -11,6 +11,10 @@ import { tr } from '../../i18n'
 export const today = () => new Date().toISOString().split('T')[0]
 
 export const EMPTY_FORM = {
+  /** Buyer pickup is the farm's usual arrangement, so new records start with it */
+  arrangement_type: 'buyer_pickup' as ArrangementType,
+  buyer_name:      '',
+  buyer_contact:   '',
   destination:     '',
   harvest_id:      '',
   cargo_weight_kg: '',
@@ -53,17 +57,25 @@ export function allocationFor(
 
 export function validate(form: FormState, editing: Transport | null, alloc: Allocation | null): FormErrors {
   const e: FormErrors = {}
-  if (!form.destination.trim()) e.destination = tr("Enter where the cargo is going.")
-  if (!form.scheduled_date) e.scheduled_date = tr("Choose the planned delivery date.")
-  if (!form.driver_name.trim()) e.driver_name = tr("Enter the driver’s name.")
-  if (!form.vehicle_number.trim()) e.vehicle_number = tr("Enter the vehicle plate number.")
+  const pickup = form.arrangement_type === 'buyer_pickup'
+  if (pickup) {
+    if (!form.buyer_name.trim()) e.buyer_name = tr("Enter the buyer’s name.")
+    if (!form.harvest_id) e.harvest_id = tr("Choose the batch the buyer is collecting from.")
+    if (!form.scheduled_date) e.scheduled_date = tr("Choose the planned collection date.")
+  } else {
+    if (!form.destination.trim()) e.destination = tr("Enter where the cargo is going.")
+    if (!form.scheduled_date) e.scheduled_date = tr("Choose the planned delivery date.")
+    if (!form.driver_name.trim()) e.driver_name = tr("Enter the driver’s name.")
+    if (!form.vehicle_number.trim()) e.vehicle_number = tr("Enter the vehicle plate number.")
+  }
 
   const raw = form.cargo_weight_kg.trim()
   const weight = raw ? Number(raw) : null
   if (raw && (!Number.isFinite(weight) || (weight as number) <= 0)) {
-    e.cargo_weight_kg = tr("Cargo weight must be a number greater than 0.")
+    e.cargo_weight_kg = tr("Quantity must be a number greater than 0.")
     return e
   }
+  if (pickup && weight === null) e.cargo_weight_kg = tr("Enter the planned collection quantity.")
   if (!alloc || (editing && isLockedDelivery(editing))) return e
 
   // Same rules as the backend: keeping or lowering this transport's own claim is always allowed
@@ -74,7 +86,7 @@ export function validate(form: FormState, editing: Transport | null, alloc: Allo
   if (alloc.rejected) {
     e.harvest_id = tr("This batch was rejected at grading and cannot be allocated to a transport.")
   } else if (weight === null) {
-    e.cargo_weight_kg = tr("Cargo weight is required when a harvest batch is linked.")
+    e.cargo_weight_kg = pickup ? tr("Enter the planned collection quantity.") : tr("Cargo weight is required when a harvest batch is linked.")
   } else if (alloc.maxKg !== undefined && weight > alloc.maxKg + 0.005) {
     e.cargo_weight_kg = alloc.maxKg > 0
       ? tr("Only {0} is available from this batch.", fmtKg(alloc.maxKg))

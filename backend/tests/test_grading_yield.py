@@ -97,9 +97,10 @@ def test_farmer_records_grade_quantities_and_gets_yield(client, users):
     assert res.status_code == 201, res.text
     h = res.json()
     assert h["grading_basis"] == "grade_based"
-    assert h["grade_quantities"] == {"A": 100.0, "B": 60.0, "C": 25.0, "D": 15.0}
+    # The five-grade system: AA is stored as 0 kg when the farmer graded and found none
+    assert h["grade_quantities"] == {"AA": 0.0, "A": 100.0, "B": 60.0, "C": 25.0, "D": 15.0}
     # Every grade, D included, is marketable by default
-    assert h["marketable_grades"] == ["A", "B", "C", "D"]
+    assert h["marketable_grades"] == ["AA", "A", "B", "C", "D"]
     assert h["graded_marketable_kg"] == 200.0
     assert h["non_marketable_kg"] == 0.0
     assert h["marketable_yield_kg"] == 200.0
@@ -135,7 +136,7 @@ def test_spoilage_and_rejection_come_out_of_the_grades(client, users):
 def test_single_grade_batch_keeps_its_letter(client, users):
     h = create(client, users["hazriq"], kg=50, grades={"A": 50}).json()
     assert h["quality_grade"] == "A"
-    assert h["grade_quantities"] == {"A": 50.0, "B": 0.0, "C": 0.0, "D": 0.0}
+    assert h["grade_quantities"] == {"AA": 0.0, "A": 50.0, "B": 0.0, "C": 0.0, "D": 0.0}
     assert h["marketable_yield_percent"] == 100.0
 
 
@@ -144,14 +145,14 @@ def test_no_duplicate_grade_rows(client, users, db_session):
     client.patch(f"/api/harvest/{h['id']}", headers=auth(users["hazriq"]),
                  json={"grades": {"A": 120, "B": 40, "C": 25, "D": 15}})
     rows = db_session.query(HarvestGrade).filter(HarvestGrade.harvest_id == h["id"]).all()
-    assert sorted(r.grade for r in rows) == ["A", "B", "C", "D"]
+    assert sorted(r.grade for r in rows) == ["A", "AA", "B", "C", "D"]
 
 
 # ── 2, 3, 7: validation ──────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("grades, message", [
-    ({"A": 100, "B": 60, "C": 25}, "still to grade"),
-    ({"A": 150, "B": 60, "C": 25, "D": 15}, "too much"),
+    ({"A": 150, "B": 60, "C": 25, "D": 15}, "more than the harvested quantity"),
+    ({"AA": 150, "A": 60}, "more than the harvested quantity"),
     ({"A": 250}, "cannot exceed"),
     ({"A": -5, "B": 205}, "negative"),
     ({"E": 200}, "Unknown grade"),
@@ -247,7 +248,7 @@ def test_legacy_batch_can_be_converted_to_grade_based(client, users, db_session)
 # ── 11, 12: no double counting ───────────────────────────────────────────────
 
 def test_excluded_grade_and_rejection_are_each_counted_once(client, users):
-    set_policy(client, users["admin"], ["A", "B", "C"])
+    set_policy(client, users["admin"], ["AA", "A", "B", "C"])
     h = create(client, users["hazriq"]).json()
     assert h["marketable_yield_kg"] == 185.0
     res = client.patch(f"/api/harvest/{h['id']}", headers=auth(users["admin"]), json={"rejected_kg": 10})
@@ -292,7 +293,7 @@ def test_transport_uses_grade_based_marketable_quantity(client, users):
 
 
 def test_grading_edit_cannot_strand_committed_transport(client, users, db_session):
-    set_policy(client, users["admin"], ["A", "B", "C"])
+    set_policy(client, users["admin"], ["AA", "A", "B", "C"])
     h = create(client, users["hazriq"]).json()
     t = transport(client, users["admin"], h["id"], 150)
     client.patch(f"/api/transport/{t['id']}", headers=auth(users["admin"]), json={"status": "delivered"})
@@ -301,7 +302,7 @@ def test_grading_edit_cannot_strand_committed_transport(client, users, db_sessio
     res = client.patch(f"/api/harvest/{h['id']}", headers=auth(users["admin"]),
                        json={"grades": {"A": 100, "B": 60, "C": 10, "D": 30}})
     assert res.status_code == 400
-    assert "committed to transports" in res.json()["detail"]
+    assert "committed to pickups and deliveries" in res.json()["detail"]
 
     # Nothing was changed or deleted
     after = details(client, users["admin"], h["id"])
@@ -321,7 +322,7 @@ def test_grading_edit_cannot_strand_committed_transport(client, users, db_sessio
 
 
 def test_cancelled_transport_frees_stock_for_regrading(client, users):
-    set_policy(client, users["admin"], ["A", "B", "C"])
+    set_policy(client, users["admin"], ["AA", "A", "B", "C"])
     h = create(client, users["hazriq"]).json()
     t = transport(client, users["admin"], h["id"], 180)
     client.patch(f"/api/transport/{t['id']}", headers=auth(users["admin"]), json={"status": "cancelled"})
@@ -366,7 +367,7 @@ def test_policy_change_does_not_alter_graded_batches(client, users, db_session):
                      json={"marketable_grades": ["A", "B"], "note": "Grade C goes to processing"})
     assert res.status_code == 200, res.text
     assert res.json()["version"] == 2
-    assert res.json()["non_marketable_grades"] == ["C", "D"]
+    assert res.json()["non_marketable_grades"] == ["AA", "C", "D"]
 
     # The earlier batch keeps v1
     old = client.get(f"/api/harvest/{first['id']}", headers=auth(users["admin"])).json()
@@ -401,7 +402,7 @@ def test_policy_needs_a_marketable_grade(client, users):
 def test_worker_can_read_policy(client, users):
     res = client.get("/api/harvest/policy/marketability", headers=auth(users["hazriq"]))
     assert res.status_code == 200
-    assert res.json()["marketable_grades"] == ["A", "B", "C", "D"]
+    assert res.json()["marketable_grades"] == ["AA", "A", "B", "C", "D"]
 
 
 # ── 15: farm-wide yield ──────────────────────────────────────────────────────
@@ -420,7 +421,7 @@ def test_farm_yield_is_quantity_weighted():
 
 
 def test_statistics_and_analytics_report_graded_yield(client, users):
-    set_policy(client, users["admin"], ["A", "B", "C"])
+    set_policy(client, users["admin"], ["AA", "A", "B", "C"])
     create(client, users["hazriq"])
     create(client, users["hazriq"], kg=100, grades={"A": 40, "D": 60})
     create(client, users["hazriq"], grades=None)
@@ -432,7 +433,7 @@ def test_statistics_and_analytics_report_graded_yield(client, users):
     assert g["marketable_yield_percent"] == round(225 / 300 * 100, 2)
 
     overview = client.get("/api/analytics/overview", headers=auth(users["admin"])).json()
-    assert overview["grading"]["grade_kg"] == {"A": 140.0, "B": 60.0, "C": 25.0, "D": 75.0}
+    assert overview["grading"]["grade_kg"] == {"AA": 0.0, "A": 140.0, "B": 60.0, "C": 25.0, "D": 75.0}
     assert overview["kpis"]["current"]["marketable_yield_percent"] == 75.0
     assert overview["yield_trend"][-1]["marketable_kg"] == 225.0
 
@@ -440,7 +441,7 @@ def test_statistics_and_analytics_report_graded_yield(client, users):
 # ── 17: traceability ─────────────────────────────────────────────────────────
 
 def test_grading_events_record_before_and_after(client, users):
-    set_policy(client, users["admin"], ["A", "B", "C"])
+    set_policy(client, users["admin"], ["AA", "A", "B", "C"])
     h = create(client, users["hazriq"]).json()
     client.patch(f"/api/harvest/{h['id']}", headers=auth(users["admin"]),
                  json={"grades": {"A": 90, "B": 60, "C": 25, "D": 25}})
@@ -505,13 +506,13 @@ def test_non_marketable_counts_in_total_and_is_logged_as_waste(client, users, db
     types = [e["event_type"] for e in events]
     assert "waste_recorded" in types
     graded = next(e for e in events if e["event_type"] == "grading_recorded")
-    assert "Non-marketable at sorting: 20 kg" in graded["description"]
+    assert "Damaged / rejected at sorting: 20 kg" in graded["description"]
 
 
 def test_non_marketable_must_reconcile_with_total(client, users):
     res = create(client, users["hazriq"], kg=200, grades=EXAMPLE, non_marketable_kg=20)
     assert res.status_code == 400
-    assert "Grade and non-marketable quantities add up to 220 kg" in res.json()["detail"]
+    assert "Grade and damaged / rejected quantities add up to 220 kg" in res.json()["detail"]
     assert create(client, users["hazriq"], kg=200, grades=None, non_marketable_kg=20).status_code == 400
     assert create(client, users["hazriq"], kg=220, grades=EXAMPLE, non_marketable_kg=20,
                   non_marketable_reason="stolen").status_code == 400
@@ -554,7 +555,7 @@ def test_regrading_moves_kg_into_non_marketable_and_logs_the_increase(client, us
 
     events = client.get(f"/api/harvest/{h['id']}/events", headers=auth(users["admin"])).json()["items"]
     updated = next(e for e in events if e["event_type"] == "grading_updated")
-    assert "non-marketable 20 kg to 30 kg" in updated["description"]
+    assert "damaged / rejected 20 kg to 30 kg" in updated["description"]
 
 
 def test_ungraded_batch_rejection_merges_with_sorting_figure(client, users):

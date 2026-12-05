@@ -47,35 +47,82 @@ class TokenResponse(BaseModel):
     user: Optional[UserResponse] = None
 
 # Harvest Schemas
+
+def _clean_maturity_index(value):
+    """Blank means not measured; a number typed as such is kept as the farm wrote it"""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = format(value, "g")
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
+
+def _round_brix(value):
+    return round(value, 2) if value is not None else None
+
+
 class HarvestBase(BaseModel):
     field_name: str = Field(..., max_length=100)
     harvest_date: date
     quantity_kg: float = Field(..., gt=0)
     quality_grade: Optional[str] = None
-    ripeness_level: Optional[float] = Field(None, ge=0, le=10)
+    ripeness_level: Optional[float] = Field(None, ge=0, le=10)  # legacy 0-10 scale
+    # Optional quality measurements. maturity_index is the farm's own index value
+    # as recorded; its scale is not hardcoded until confirmed from the farm.
+    maturity_index: Optional[str] = Field(None, max_length=20)
+    hormone_application_date: Optional[date] = None
+    # Degrees Brix. 40 is well above any pineapple juice and only catches typing errors.
+    brix: Optional[float] = Field(None, ge=0, le=40)
     notes: Optional[str] = None
 
-# Kilograms per grade, e.g. {"A": 100, "B": 60, "C": 25, "D": 15}. Grades left
-# out count as 0 kg. Leave the whole field out for a batch not graded yet.
+    @field_validator("maturity_index", mode="before")
+    @classmethod
+    def clean_maturity_index(cls, value):
+        return _clean_maturity_index(value)
+
+    @field_validator("brix")
+    @classmethod
+    def round_brix(cls, value):
+        return _round_brix(value)
+
+# Kilograms per grade, e.g. {"AA": 40, "A": 60, "B": 60, "C": 25, "D": 15}. Grades
+# left out count as 0 kg. Leave the whole field out for a batch not graded yet.
 GradeQuantities = Dict[str, Optional[float]]
 
 class HarvestCreate(HarvestBase):
     grades: Optional[GradeQuantities] = None
-    # Fruit sorted out as unsellable at harvest; part of quantity_kg, logged in Waste Management
+    # Damaged / rejected fruit sorted out at harvest; part of quantity_kg
     non_marketable_kg: Optional[float] = Field(None, ge=0)
     non_marketable_reason: Optional[str] = None  # waste type: damaged, rotten, overripe, other
+    # Also create the Waste Management record for it (once). False when the farmer
+    # will record it there themselves; it is never subtracted twice either way.
+    log_rejected_as_waste: bool = True
 
 class HarvestUpdate(BaseModel):
     grades: Optional[GradeQuantities] = None
-    # With grades: the non-marketable kg sorted out (A+B+C+D + this = harvested). Defaults to 0.
+    # With grades: the damaged / rejected kg sorted out (grades + this + pending = harvested). Defaults to 0.
     non_marketable_kg: Optional[float] = Field(None, ge=0)
     non_marketable_reason: Optional[str] = None
+    log_rejected_as_waste: bool = True
     quality_grade: Optional[str] = None
     ripeness_level: Optional[float] = Field(None, ge=0, le=10)
+    maturity_index: Optional[str] = Field(None, max_length=20)
+    hormone_application_date: Optional[date] = None
+    brix: Optional[float] = Field(None, ge=0, le=40)
     harvest_status: Optional[str] = None
     spoilage_kg: Optional[float] = Field(None, ge=0)
     rejected_kg: Optional[float] = Field(None, ge=0)
     notes: Optional[str] = None
+
+    @field_validator("maturity_index", mode="before")
+    @classmethod
+    def clean_maturity_index(cls, value):
+        return _clean_maturity_index(value)
+
+    @field_validator("brix")
+    @classmethod
+    def round_brix(cls, value):
+        return _round_brix(value)
 
 class HarvestResponse(HarvestBase):
     id: int
@@ -94,8 +141,9 @@ class HarvestResponse(HarvestBase):
     marketable_grades: Optional[List[str]] = None
     graded_marketable_kg: Optional[float] = None
     non_marketable_kg: Optional[float] = None  # grades the policy excludes
-    rejected_at_sorting_kg: Optional[float] = None  # non-marketable kg sorted out at harvest
+    rejected_at_sorting_kg: Optional[float] = None  # damaged / rejected kg sorted out at harvest
     rejected_after_grading_kg: Optional[float] = None
+    pending_classification_kg: Optional[float] = None  # not classified yet (grade-based batches)
     grading_yield_percent: Optional[float] = None
     grading_policy_version: Optional[int] = None
     created_at: datetime
@@ -133,6 +181,7 @@ class BatchGrading(BaseModel):
     non_marketable_kg: Optional[float] = None
     rejected_at_sorting_kg: Optional[float] = None
     rejected_after_grading_kg: Optional[float] = None
+    pending_classification_kg: Optional[float] = None
     spoilage_kg: float
     rejected_kg: float
     marketable_kg: float
@@ -157,20 +206,38 @@ class QualityTargetResponse(QualityTargetUpdate):
         from_attributes = True
 
 # Transport Schemas
+ArrangementType = Literal["buyer_pickup", "farm_delivery"]
+
 class TransportBase(BaseModel):
-    destination: str = Field(..., min_length=1, max_length=200)
+    # Buyer pickups get the farm's collection point as destination automatically
+    destination: str = Field("", max_length=200)
     driver_name: str = Field("", max_length=100)
     vehicle_number: str = Field("", max_length=50)
     scheduled_date: date
+    # Planned quantity: reserved on the linked batch until collected, delivered or cancelled
     cargo_weight_kg: Optional[float] = Field(None, gt=0)
     status: str = "pending"
     notes: Optional[str] = None
+    buyer_name: Optional[str] = Field(None, max_length=120)
+    buyer_contact: Optional[str] = Field(None, max_length=60)
 
 class TransportCreate(TransportBase):
+    # Left out by older clients, which only knew deliveries: treated as farm_delivery.
+    # The web form sends buyer_pickup by default.
+    arrangement_type: Optional[ArrangementType] = None
     harvest_id: Optional[int] = None
     driver_id: Optional[int] = None
 
+class CollectionConfirm(BaseModel):
+    """Recorded by the farm user who saw the buyer collect; buyers have no accounts"""
+    actual_quantity_kg: float = Field(..., gt=0)
+    collected_at: Optional[datetime] = None  # defaults to now
+    notes: Optional[str] = Field(None, max_length=1000)
+
 class TransportUpdate(BaseModel):
+    arrangement_type: Optional[ArrangementType] = None
+    buyer_name: Optional[str] = Field(None, max_length=120)
+    buyer_contact: Optional[str] = Field(None, max_length=60)
     destination: Optional[str] = Field(None, min_length=1, max_length=200)
     driver_name: Optional[str] = Field(None, max_length=100)
     vehicle_number: Optional[str] = Field(None, max_length=50)
@@ -184,11 +251,18 @@ class TransportUpdate(BaseModel):
 
 class TransportResponse(TransportBase):
     id: int
+    arrangement_type: Optional[str] = None  # null: historical record that could not be classified
     harvest_id: Optional[int] = None
     driver_id: Optional[int] = None
     batch_number: Optional[str] = None
     user_id: int
     actual_delivery: Optional[date] = None
+    actual_quantity_kg: Optional[float] = None
+    fulfilled_kg: Optional[float] = None
+    completed_at: Optional[datetime] = None
+    confirmed_by_id: Optional[int] = None
+    confirmed_by_name: Optional[str] = None
+    confirmation_notes: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -198,29 +272,54 @@ class TransportResponse(TransportBase):
 # Schedule Schemas
 class ScheduleBase(BaseModel):
     task_type: str = Field(..., max_length=50)
+    title: Optional[str] = Field(None, max_length=150)
     assigned_date: date
     scheduled_time: Optional[time] = None
+    due_time: Optional[time] = None  # "complete by" on the scheduled date
     priority: str = "medium"
     details: Optional[str] = None
+    # Optional references; completing the task never changes these records
+    harvest_id: Optional[int] = None
+    transport_id: Optional[int] = None
 
 class ScheduleCreate(ScheduleBase):
     worker_id: Optional[int] = None  # defaults to the creating admin
-    status: str = "pending"
+    status: str = "pending"  # new tasks always start pending; progress is reported afterwards
 
 class ScheduleUpdate(BaseModel):
     task_type: Optional[str] = Field(None, max_length=50)
+    title: Optional[str] = Field(None, max_length=150)
     assigned_date: Optional[date] = None
     scheduled_time: Optional[time] = None
+    due_time: Optional[time] = None
     priority: Optional[str] = None
     status: Optional[str] = None
     details: Optional[str] = None
     worker_id: Optional[int] = None
+    harvest_id: Optional[int] = None
+    transport_id: Optional[int] = None
+
+class TaskCompletion(BaseModel):
+    notes: Optional[str] = Field(None, max_length=1000)
 
 class ScheduleResponse(ScheduleBase):
     id: int
     worker_id: int
     worker_name: Optional[str] = None
+    worker_active: bool = True
     status: str
+    batch_number: Optional[str] = None
+    transport_label: Optional[str] = None
+    transport_arrangement_type: Optional[str] = None
+    created_by_id: Optional[int] = None
+    created_by_name: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    completed_by_id: Optional[int] = None
+    completed_by_name: Optional[str] = None
+    completion_notes: Optional[str] = None
+    # Computed by the server in the farm timezone (Asia/Kuala_Lumpur)
+    is_overdue: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -228,12 +327,23 @@ class ScheduleResponse(ScheduleBase):
         from_attributes = True
 
 # Waste Schemas
+WasteLossCause = Literal["rodent_attack", "other_pest", "physical_damage", "overripening",
+                         "disease_decay", "handling_damage", "other_unknown"]
+WasteHandling = Literal["animal_feed", "composting", "processing", "safe_disposal", "other"]
+# grading: explains rejection already on the batch; post_grading: a new loss after
+# grading (recorded as batch spoilage); operational: no stock effect.
+# Left out by older clients: the record classifies losses already recorded, as before.
+WasteLossStage = Literal["grading", "post_grading", "operational"]
+
 class WasteBase(BaseModel):
     waste_type: str = Field(..., max_length=100)
     quantity_kg: float = Field(..., gt=0)
     classification: str = "compostable"
-    disposal_method: Optional[str] = Field(None, max_length=100)
+    disposal_method: Optional[str] = Field(None, max_length=100)  # free text, kept for older records
     notes: Optional[str] = None
+    loss_cause: Optional[WasteLossCause] = None
+    handling_method: Optional[WasteHandling] = None
+    loss_stage: Optional[WasteLossStage] = None
 
 class WasteCreate(WasteBase):
     waste_date: Optional[date] = None  # defaults to today
@@ -247,6 +357,18 @@ class WasteUpdate(BaseModel):
     disposal_method: Optional[str] = Field(None, max_length=100)
     notes: Optional[str] = None
     harvest_id: Optional[int] = None
+    loss_cause: Optional[WasteLossCause] = None
+    handling_method: Optional[WasteHandling] = None
+    loss_stage: Optional[WasteLossStage] = None
+
+class WasteRate(BaseModel):
+    """Farm-configured planning rates in RM per kg; null = not configured"""
+    revenue_per_kg: Optional[float] = Field(None, ge=0, le=1000)
+    saving_per_kg: Optional[float] = Field(None, ge=0, le=1000)
+    cost_per_kg: Optional[float] = Field(None, ge=0, le=1000)
+
+class WasteRatesUpdate(BaseModel):
+    rates: Dict[WasteHandling, WasteRate]
 
 class WasteResponse(WasteBase):
     id: int
@@ -344,17 +466,23 @@ class BatchReconciliation(BaseModel):
     rejected_kg: float
     non_marketable_kg: float = 0
     rejected_at_sorting_kg: float = 0
+    pending_classification_kg: float = 0
     marketable_kg: float
     pending_kg: float
     in_transit_kg: float
     reserved_kg: float
-    delivered_kg: float
+    delivered_kg: float  # farm deliveries completed
+    collected_kg: float = 0  # buyer pickups confirmed (actual quantity)
+    fulfilled_kg: float = 0  # delivered + collected
     dispatched_kg: float
     available_kg: float
     withheld_kg: float
     over_allocated_kg: float
     unquantified_transports: int
     waste_recorded_kg: float
+    waste_at_grading_kg: float = 0
+    waste_post_grading_kg: float = 0
+    waste_operational_kg: float = 0
     recorded_losses_kg: float
     unclassified_losses_kg: float
     waste_exceeds_losses_kg: float
@@ -407,6 +535,7 @@ class BatchSummary(BaseModel):
     marketable_kg: float
     reserved_kg: float
     delivered_kg: float
+    collected_kg: float = 0
     available_kg: float
 
 class BatchSummaryListResponse(BaseModel):
@@ -416,17 +545,58 @@ class BatchSummaryListResponse(BaseModel):
 # Upper bound on planner inputs, to keep requests sane
 LIMIT = Decimal("1000000000")
 
+PlannerGrade = Literal["AA", "A", "B", "C", "D"]
+
+class GradePricing(BaseModel):
+    """Optional grade-based revenue: a price per grade and the expected share of each grade"""
+    prices: Dict[PlannerGrade, Decimal] = Field(..., description="RM per marketable kg for each grade sold")
+    # historical: the recorded FR08 grade mix (resolved on the server); manual: mix_percent below
+    mix_source: Literal["historical", "manual"] = "manual"
+    mix_percent: Optional[Dict[PlannerGrade, Decimal]] = None
+    history: Optional[dict] = None  # set by the server when the recorded mix is used
+
+    @model_validator(mode="after")
+    def check_pricing(self):
+        for g, p in self.prices.items():
+            if p < 0 or p > LIMIT:
+                raise ValueError(f"The price for grade {g} must be between 0 and {LIMIT}")
+        if self.mix_source == "manual":
+            if not self.mix_percent:
+                raise ValueError("Enter the expected share of each grade, or use the recorded grade mix")
+            for g, v in self.mix_percent.items():
+                if v < 0 or v > 100:
+                    raise ValueError(f"The share of grade {g} must be between 0% and 100%")
+            total = sum(self.mix_percent.values(), Decimal("0"))
+            # The shares must reconcile to the whole marketable quantity
+            if abs(total - Decimal("100")) > Decimal("0.01"):
+                raise ValueError(f"The grade shares add up to {total}%; they must add up to 100%")
+        return self
+
 class PlannerInput(BaseModel):
-    """Planning assumptions. Money in RM, quantities in kg, land in hectares."""
+    """
+    Planning assumptions. Money in RM, quantities in kg, land in hectares.
+    Every expense is entered once, in one unit (see planner_service).
+    """
     mode: Literal["target_profit", "forecast"]
-    selling_price_per_kg: Decimal = Field(..., gt=0, le=LIMIT)
-    variable_cost_per_kg: Decimal = Field(..., ge=0, le=LIMIT)  # per MARKETABLE kg
-    fixed_cost: Decimal = Field(..., ge=0, le=LIMIT)
+    # Average price per marketable kg; optional only when grade_pricing is given
+    selling_price_per_kg: Optional[Decimal] = Field(None, gt=0, le=LIMIT)
+    variable_cost_per_kg: Decimal = Field(..., ge=0, le=LIMIT)  # per MARKETABLE kg, excluding labour entered below
     marketable_yield_percent: Decimal = Field(..., gt=0, le=100)
     productivity_kg_per_ha: Decimal = Field(..., gt=0, le=LIMIT)
     target_profit: Optional[Decimal] = Field(None, ge=0, le=LIMIT)
     planned_harvest_kg: Optional[Decimal] = Field(None, gt=0, le=LIMIT)
     land_area_ha: Optional[Decimal] = Field(None, gt=0, le=LIMIT)
+
+    # Additional farm expenses (all optional; not entered = not included)
+    labour_cost: Optional[Decimal] = Field(None, ge=0, le=LIMIT)
+    labour_basis: Literal["per_marketable_kg", "per_hectare", "per_worker_day", "per_cycle"] = "per_marketable_kg"
+    labour_worker_days: Optional[Decimal] = Field(None, gt=0, le=LIMIT)  # with labour_basis per_worker_day
+    fertiliser_cost: Optional[Decimal] = Field(None, ge=0, le=LIMIT)
+    fertiliser_basis: Literal["per_hectare", "per_cycle"] = "per_hectare"
+    land_rental_per_ha: Optional[Decimal] = Field(None, ge=0, le=LIMIT)  # RM per ha per planning cycle
+    fixed_cost: Optional[Decimal] = Field(None, ge=0, le=LIMIT)  # other fixed operational costs, RM per cycle
+
+    grade_pricing: Optional[GradePricing] = None
 
     @model_validator(mode="after")
     def check_mode_inputs(self):
@@ -437,6 +607,10 @@ class PlannerInput(BaseModel):
             given = [v for v in (self.planned_harvest_kg, self.land_area_ha) if v is not None]
             if len(given) != 1:
                 raise ValueError("Enter either planned_harvest_kg or land_area_ha (exactly one) for a harvest forecast")
+        if self.selling_price_per_kg is None and self.grade_pricing is None:
+            raise ValueError("Enter an average selling price, or a price for each grade")
+        if self.labour_cost is not None and self.labour_basis == "per_worker_day" and self.labour_worker_days is None:
+            raise ValueError("Enter the number of worker-days per cycle for labour paid per worker-day")
         return self
 
 class PlannerStep(BaseModel):
@@ -444,21 +618,52 @@ class PlannerStep(BaseModel):
     formula: str
     working: str
 
+class PlannerCostLine(BaseModel):
+    key: Literal["variable", "labour", "fertiliser", "land_rental", "other_fixed"]
+    basis: str
+    entered: bool
+    rate: Optional[float] = None
+    worker_days: Optional[float] = None
+    amount: float
+
+class PlannerGradeRevenue(BaseModel):
+    grade: str
+    share_percent: float
+    marketable_kg: float
+    price_per_kg: float
+    revenue: float
+
 class PlannerResult(BaseModel):
     mode: str
     calculation_version: str
     harvest_kg: float
+    required_harvest_exact_kg: Optional[float] = None
     marketable_kg: float
     land_ha: float
     revenue: float
     variable_cost: float
-    fixed_cost: float
+    labour_cost: float = 0
+    fertiliser_cost: float = 0
+    land_rental_cost: float = 0
+    fixed_cost: float  # other fixed operational costs
+    per_kg_cost: float = 0
+    area_cost: float = 0
+    fixed_costs_total: float = 0
     total_cost: float
     profit: float
     profit_margin_percent: Optional[float] = None
-    contribution_per_kg: float
+    contribution_per_kg: float  # per marketable kg, after variable cost and per-kg labour
+    contribution_per_harvested_kg: Optional[float] = None
+    break_even_harvest_kg: Optional[float] = None
     break_even_marketable_kg: Optional[float] = None
+    break_even_land_ha: Optional[float] = None
     harvest_source: str
+    price_basis: Literal["average", "grade"] = "average"
+    effective_price_per_kg: Optional[float] = None
+    grade_mix_source: Optional[str] = None
+    grade_mix_history: Optional[dict] = None
+    grade_revenue: Optional[List[PlannerGradeRevenue]] = None
+    cost_breakdown: List[PlannerCostLine] = []
     assumptions: dict
     notes: List[str]
     disclaimer: str
@@ -481,7 +686,7 @@ class PlannerCompareResponse(BaseModel):
 
 class WhatIfScenario(BaseModel):
     label: str
-    inputs: Dict[str, float]  # the assumptions this scenario used
+    inputs: Dict[str, Optional[float]]  # the assumptions this scenario used
     result: Optional[PlannerResult] = None
     error: Optional[str] = None
 
@@ -511,6 +716,11 @@ class HistoricalYieldResponse(BaseModel):
     min_batches: int
     rules: str
     message: Optional[str] = None
+    grade_mix_available: bool = False
+    grade_mix_percent: Optional[Dict[str, float]] = None  # share of classified kg per grade
+    grade_kg: Dict[str, float] = {}
+    pending_kg: float = 0
+    grade_mix_rules: str = ""
 
 
 # ==============================================================================

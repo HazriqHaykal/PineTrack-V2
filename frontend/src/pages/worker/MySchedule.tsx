@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { CalendarDays, CalendarX2, CheckCircle2, List, PlayCircle } from 'lucide-react'
 import WorkerLayout from '../../components/layout/WorkerLayout'
 import { EmptyState, ErrorNote, ICON_STROKE, Segmented, StatTile, WorkerPage, cardCls } from '../../components/worker/ui'
 import { useFarmToday } from '../../hooks/useFarmToday'
 import MonthCalendar from '../../components/schedule/MonthCalendar'
-import TaskDetailsDialog from '../../components/schedule/TaskDetailsDialog'
+import TaskDetailsDialog, { TaskLinks } from '../../components/schedule/TaskDetailsDialog'
+import CompleteTaskDialog from '../../components/schedule/CompleteTaskDialog'
 import {
-  OverdueBadge, PriorityBadge, TaskStatusBadge, addDays, byDateTime, formatDay, formatTime, isOpen, isOverdue, taskLabel,
+  OverdueBadge, PriorityBadge, TaskStatusBadge, addDays, byDateTime, formatDay, formatTime, isOpen, isOverdue, taskLabel, taskTitle,
 } from '../../components/schedule/taskMeta'
 import { apiClient, apiErrorMessage } from '../../services/api'
 import { Schedule } from '../../types'
@@ -26,8 +27,8 @@ export default function MySchedule() {
   const [selectedDay, setSelectedDay] = useState(today)
   const [viewing, setViewing] = useState<Schedule | null>(null)
   const [busyId, setBusyId]   = useState<number | null>(null)
-  const [undo, setUndo]       = useState<{ task: Schedule; prev: Schedule['status'] } | null>(null)
-  const undoTimer = useRef<number>()
+  const [completing, setCompleting] = useState<Schedule | null>(null)
+  const [doneMsg, setDoneMsg] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -43,38 +44,31 @@ export default function MySchedule() {
   }, [])
 
   useEffect(() => { load() }, [load])
-  useEffect(() => () => window.clearTimeout(undoTimer.current), [])
 
-  const setStatus = async (task: Schedule, status: Schedule['status']) => {
+  // Starting is optional: Pending → Completed is a valid backend transition
+  const start = async (task: Schedule) => {
     setBusyId(task.id)
     try {
-      await apiClient.updateScheduleStatus(task.id, status)
+      await apiClient.startTask(task.id)
+      setViewing(null)
       await load()
-      return true
     } catch (err) {
       setError(apiErrorMessage(err, tr("Could not update the task.")))
-      return false
     } finally {
       setBusyId(null)
     }
   }
-
-  // Pending → Completed is a valid backend transition, so completion is one click
-  const complete = async (task: Schedule) => {
-    if (await setStatus(task, 'completed')) {
-      setViewing(null)
-      setUndo({ task, prev: task.status })
-      window.clearTimeout(undoTimer.current)
-      undoTimer.current = window.setTimeout(() => setUndo(null), 6000)
-    }
-  }
-  const start = async (task: Schedule) => {
-    if (await setStatus(task, 'in_progress')) setViewing(null)
+  const complete = (task: Schedule) => { setViewing(null); setCompleting(task) }
+  const completed = (task: Schedule) => {
+    setCompleting(null)
+    setDoneMsg(tr("{0} marked completed", taskTitle(task)))
+    window.setTimeout(() => setDoneMsg(null), 4000)
+    load()
   }
 
   const weekEnd = addDays(today, 6)
   const overdue = tasks.filter((t) => isOverdue(t, today))
-  const todays = tasks.filter((t) => t.assigned_date === today)
+  const todays = tasks.filter((t) => t.assigned_date === today && !isOverdue(t, today))
   const upcoming = tasks.filter((t) => isOpen(t) && t.assigned_date > today && t.assigned_date <= weekEnd)
 
   const listed = (tab === 'today'
@@ -92,26 +86,31 @@ export default function MySchedule() {
       <li key={t.id} className={`${cardCls} overflow-hidden`}>
         <button onClick={() => setViewing(t)} className="w-full text-left px-4 pt-3.5 pb-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-600">
           <div className="flex items-start justify-between gap-2">
-            <p className={`text-sm font-semibold ${done ? 'text-gray-500' : 'text-gray-900'}`}>{taskLabel(t.task_type)}</p>
+            <p className={`text-base sm:text-sm font-semibold ${done ? 'text-gray-500' : 'text-gray-900'}`}>{taskTitle(t)}</p>
             {done ? <TaskStatusBadge status={t.status} /> : <PriorityBadge priority={t.priority} />}
           </div>
-          {t.details && <p className="mt-0.5 text-sm text-gray-600 line-clamp-2 break-words">{t.details}</p>}
+          <p className="text-xs text-gray-500">{taskLabel(t.task_type)}</p>
+          {t.details && <p className="mt-1 text-sm text-gray-600 line-clamp-2 break-words">{t.details}</p>}
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-gray-500">
-            <span className="tabular-nums">{t.scheduled_time ? formatTime(t.scheduled_time) : tr("Any time")}</span>
+            <span className="tabular-nums">
+              {t.scheduled_time ? formatTime(t.scheduled_time) : tr("Any time")}
+              {t.due_time && ` · ${tr("by {0}", formatTime(t.due_time))}`}
+            </span>
             {!done && <><span aria-hidden>·</span><TaskStatusBadge status={t.status} /></>}
             {late && <OverdueBadge />}
           </div>
+          <div className="mt-1.5"><TaskLinks task={t} /></div>
         </button>
         {!done && (
           <div className="flex gap-2 border-t border-gray-100 px-4 py-2.5">
             {t.status === 'pending' && (
               <button onClick={() => start(t)} disabled={busyId === t.id}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60">
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60">
                 <PlayCircle size={15} strokeWidth={ICON_STROKE} /> {tr("Start")}
               </button>
             )}
             <button onClick={() => complete(t)} disabled={busyId === t.id}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-green-700 hover:bg-green-800 text-sm font-semibold text-white disabled:opacity-60">
+              className="flex-1 inline-flex min-h-[44px] items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-green-700 hover:bg-green-800 text-sm font-semibold text-white disabled:opacity-60">
               <CheckCircle2 size={15} strokeWidth={2} /> {busyId === t.id ? tr("Saving…") : tr("Mark as Completed")}
             </button>
           </div>
@@ -127,7 +126,7 @@ export default function MySchedule() {
 
         <div className="grid grid-cols-3 gap-3">
           <StatTile label={tr("Today")} value={loading ? '—' : todays.filter(isOpen).length} sub={tr("still open")} dot="bg-blue-500" />
-          <StatTile label={tr("Overdue")} value={loading ? '—' : overdue.length} sub={tr("before today")} dot="bg-red-500" alert={overdue.length > 0} />
+          <StatTile label={tr("Overdue")} value={loading ? '—' : overdue.length} sub={tr("past deadline")} dot="bg-red-500" alert={overdue.length > 0} />
           <StatTile label={tr("Upcoming")} value={loading ? '—' : upcoming.length} sub={tr("next 7 days")} dot="bg-gray-400" />
         </div>
 
@@ -203,13 +202,12 @@ export default function MySchedule() {
       <TaskDetailsDialog task={viewing} today={today} onClose={() => setViewing(null)}
         worker={{ onStart: start, onComplete: complete }} busy={viewing ? busyId === viewing.id : false} />
 
-      {undo && (
-        <div role="status" className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] xl:bottom-6 left-1/2 -translate-x-1/2 z-[60] flex items-center gap-3 rounded-xl bg-gray-900 px-4 py-3 text-sm text-white shadow-lg">
-          <span>{taskLabel(undo.task.task_type)} {tr("marked completed")}</span>
-          <button className="font-semibold text-green-300 hover:text-green-200"
-            onClick={() => { const u = undo; setUndo(null); setStatus(u.task, u.prev) }}>
-            {tr("Undo")}
-          </button>
+      <CompleteTaskDialog task={completing} onClose={() => setCompleting(null)} onDone={completed} />
+
+      {/* Above the fixed bottom navigation on phones */}
+      {doneMsg && (
+        <div role="status" className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] xl:bottom-6 left-1/2 -translate-x-1/2 z-[60] rounded-xl bg-gray-900 px-4 py-3 text-sm text-white shadow-lg">
+          {doneMsg}
         </div>
       )}
     </WorkerLayout>

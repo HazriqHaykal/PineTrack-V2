@@ -27,8 +27,16 @@ POLICY_EXPLANATION = (
 )
 
 DEFAULT_POLICY_NOTE = (
-    "Default: every grade (A, B, C and D) is marketable. Unsellable fruit is recorded as spoilage or rejection."
+    "Default: every grade (AA, A, B, C and D) is marketable. Unsellable fruit is recorded as damaged / "
+    "rejected, spoilage or rejection, never inferred from a low grade."
 )
+
+AA_POLICY_NOTE = (
+    "Grade AA added (Seri Nenas Farm five-grade system) and counted as marketable. "
+    "The other grades keep their previous setting."
+)
+
+GRADE_LIST_TEXT = "AA, A, B, C or D"
 
 
 def _fmt(value: Decimal) -> str:
@@ -43,7 +51,14 @@ class GradingService:
 
     @staticmethod
     def current_policy(db: Session) -> MarketabilityPolicy:
-        """The newest policy version, creating the illustrative default the first time"""
+        """
+        The newest policy version, creating the default the first time.
+
+        Policies saved before grade AA existed could not mention it. The first
+        time one of them is current, a new version adds AA as marketable (the
+        farm's accounting policy); the old version stays as history. Once any
+        version has included AA, an admin's later choice is left alone.
+        """
         policy = db.query(MarketabilityPolicy).order_by(desc(MarketabilityPolicy.id)).first()
         if policy is None:
             policy = MarketabilityPolicy(
@@ -51,6 +66,18 @@ class GradingService:
             )
             db.add(policy)
             db.flush()
+        elif "AA" not in policy.grades:
+            ever_had_aa = any(
+                "AA" in (g or "").split(",")
+                for (g,) in db.query(MarketabilityPolicy.marketable_grades).all()
+            )
+            if not ever_had_aa:
+                policy = MarketabilityPolicy(
+                    marketable_grades=",".join(g for g in GRADES if g == "AA" or g in policy.grades),
+                    note=AA_POLICY_NOTE,
+                )
+                db.add(policy)
+                db.flush()
         return policy
 
     @staticmethod
@@ -68,10 +95,11 @@ class GradingService:
         Raises:
             ValueError: invalid grade list
         """
-        grades = sorted({(g or "").strip().upper() for g in marketable_grades})
+        chosen = {(g or "").strip().upper() for g in marketable_grades}
+        grades = [g for g in GRADES if g in chosen] + sorted(g for g in chosen if g not in GRADES)
         unknown = [g for g in grades if g not in GRADES]
         if unknown:
-            raise ValueError(f"Unknown grade(s): {', '.join(unknown)}. Use A, B, C or D")
+            raise ValueError(f"Unknown grade(s): {', '.join(unknown)}. Use {GRADE_LIST_TEXT}")
         if not grades:
             raise ValueError("At least one grade must be marketable")
 
@@ -107,13 +135,16 @@ class GradingService:
     def validate_breakdown(harvested_kg, grades: Dict[str, Optional[float]], non_marketable_kg=None) -> Dict[str, Decimal]:
         """
         Check a grading breakdown against the harvested total:
-        A + B + C + D + non-marketable at sorting = harvested.
+        AA + A + B + C + D + damaged/rejected at sorting + pending = harvested.
+
+        The classified quantities may add up to less than the harvest; the rest
+        is pending classification. They may never add up to more.
 
         Grades left out (or null) count as 0 kg once any grade is entered: the
         farmer has graded the batch and found none of that grade.
 
         Returns:
-            {grade: kg} for all four grades
+            {grade: kg} for all five grades
         Raises:
             ValueError: with a message suitable for the user
         """
@@ -121,13 +152,13 @@ class GradingService:
             raise ValueError("Enter the quantity of at least one grade")
         rejected = kg(non_marketable_kg or 0)
         if rejected < 0:
-            raise ValueError("Non-marketable quantity cannot be negative")
+            raise ValueError("Damaged / rejected quantity cannot be negative")
 
         quantities: Dict[str, Decimal] = {g: ZERO for g in GRADES}
         for key, value in grades.items():
             grade = str(key).strip().upper().replace("GRADE", "").strip()
             if grade not in GRADES:
-                raise ValueError(f"Unknown grade '{key}'. Use A, B, C or D")
+                raise ValueError(f"Unknown grade '{key}'. Use {GRADE_LIST_TEXT}")
             if value is None:
                 continue
             amount = kg(value)
@@ -146,17 +177,16 @@ class GradingService:
 
         if rejected > harvested:
             raise ValueError(
-                f"Non-marketable quantity ({_fmt(rejected)}) cannot exceed the harvested quantity ({_fmt(harvested)})"
+                f"Damaged / rejected quantity ({_fmt(rejected)}) cannot exceed the harvested quantity ({_fmt(harvested)})"
             )
         total = sum(quantities.values(), ZERO) + rejected
         if total == 0:
             raise ValueError("Enter the quantity of at least one grade")
-        if total != harvested:
-            diff = harvested - total
-            hint = f"{_fmt(diff)} still to grade" if diff > 0 else f"{_fmt(-diff)} too much"
-            what = "Grade and non-marketable quantities" if rejected else "Grade quantities"
+        if total > harvested:
+            what = "Grade and damaged / rejected quantities" if rejected else "Grade quantities"
             raise ValueError(
-                f"{what} add up to {_fmt(total)} but the harvested quantity is {_fmt(harvested)} ({hint})"
+                f"{what} add up to {_fmt(total)}, which is {_fmt(total - harvested)} more than the "
+                f"harvested quantity of {_fmt(harvested)}"
             )
         return quantities
 
@@ -169,14 +199,16 @@ class GradingService:
 
     @staticmethod
     def apply_breakdown(
-        harvest: Harvest, quantities: Dict[str, Decimal], policy: MarketabilityPolicy
+        harvest: Harvest, quantities: Dict[str, Decimal], policy: MarketabilityPolicy, sorted_out: Decimal = ZERO,
     ) -> None:
         """
-        Store the breakdown on the batch (caller commits). Rows are updated in
-        place, so each grade keeps one row per batch.
+        Store the breakdown and the damaged / rejected kg sorted out at grading
+        on the batch (caller commits). Rows are updated in place, so each grade
+        keeps one row per batch.
 
         The overall grade label is derived from it. Spoilage and rejection are
-        kept as recorded; they come out of the marketable grades.
+        kept as recorded; they come out of the marketable grades. The grading
+        status becomes "graded" only once nothing is left pending.
         """
         existing = {row.grade: row for row in harvest.grades}
         marketable = set(policy.grades)
@@ -194,8 +226,10 @@ class GradingService:
                 row.policy_id = policy.id
                 row.updated_at = now
 
+        harvest.sorted_out_kg = float(sorted_out)
         harvest.quality_grade = summary_grade(quantities)
-        if harvest.harvest_status == "pending":
+        classified = sum(quantities.values(), ZERO) + sorted_out
+        if harvest.harvest_status == "pending" and classified >= kg(harvest.quantity_kg):
             harvest.harvest_status = "graded"
 
     @staticmethod
@@ -212,7 +246,8 @@ class GradingService:
             quantity_kg=float(amount),
             waste_date=harvest.harvest_date,
             classification="compostable",
-            notes=f"Non-marketable fruit sorted out at harvest of batch {harvest.batch_number}.",
+            loss_stage="grading",  # classifies the rejection already on the batch; no further deduction
+            notes=f"Damaged / rejected fruit sorted out at grading of batch {harvest.batch_number}.",
         )
 
     @staticmethod
@@ -222,8 +257,12 @@ class GradingService:
         rows = []
         if y["grades"] is not None:
             flags = {g.grade: g.is_marketable for g in harvest.grades}
+            # Only grades with a stored row: a batch graded on A-D before AA existed
+            # shows no AA line rather than an invented 0 kg
             for grade in GRADES:
-                amount = y["grades"].get(grade, ZERO)
+                if grade not in y["grades"]:
+                    continue
+                amount = y["grades"][grade]
                 rows.append({
                     "grade": grade,
                     "quantity_kg": float(amount),
@@ -237,6 +276,7 @@ class GradingService:
             "graded_marketable_kg": float(y["graded_marketable"]) if y["graded_marketable"] is not None else None,
             "rejected_at_sorting_kg": float(y["rejected_at_sorting"]) if y["rejected_at_sorting"] is not None else None,
             "rejected_after_grading_kg": float(y["rejected_after_grading"]) if y["rejected_after_grading"] is not None else None,
+            "pending_classification_kg": float(y["pending"]) if y["pending"] is not None else None,
             "non_marketable_kg": float(y["non_marketable"]) if y["non_marketable"] is not None else None,
             "spoilage_kg": float(y["spoilage"]),
             "rejected_kg": float(y["rejected"]),

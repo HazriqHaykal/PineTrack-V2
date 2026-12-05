@@ -12,6 +12,8 @@ Accounts created:
     ibrahim / worker123   (worker)
     arif    / worker123   (worker)
 
+Sulur (seed stock) demo data is added only when the Sulur tables are empty.
+
 The demo data is created through the same services the API uses, so every batch has a
 grade breakdown (no legacy single-grade batches), a consistent traceability timeline,
 sorted-out waste records and transport allocations that respect available stock.
@@ -23,8 +25,9 @@ from datetime import date, datetime, time, timedelta
 from app.config import Base, SessionLocal, engine
 from app.models import (
     AILog, BatchEvent, Harvest, HarvestGrade, MarketabilityPolicy, QualityTarget,
-    Schedule, Transport, User, Waste,
+    Schedule, SulurBatch, Transport, User, Waste,
 )
+from app.routers.sulur import ensure_sample_sulur_data
 from app.schemas import HarvestCreate, HarvestUpdate, TransportCreate, WasteCreate
 from app.services.auth_service import create_user
 from app.services.harvest_service import HarvestService
@@ -123,7 +126,7 @@ SCHEDULES = [
 ]
 
 # Post-harvest tables, children first so foreign keys never block a delete
-POSTHARVEST_TABLES = [BatchEvent, HarvestGrade, Waste, Transport, AILog, Harvest, Schedule, MarketabilityPolicy]
+POSTHARVEST_TABLES = [BatchEvent, HarvestGrade, Waste, Schedule, Transport, AILog, Harvest, MarketabilityPolicy]
 
 
 def _at(day: date, hour: int) -> datetime:
@@ -257,6 +260,11 @@ def seed(reset: bool = False, postharvest: bool = False) -> None:
         if not db.query(QualityTarget).first():
             db.add(QualityTarget(max_spoilage_rate=5.0, max_rejection_rate=5.0))
             db.commit()
+
+        # Sulur demo stock is only added when the Sulur tables are empty, so real entries are never touched
+        if db.query(SulurBatch).count() == 0:
+            ensure_sample_sulur_data(db, users["admin"].id)
+            print("Seeded Sulur demo batches, movements and a cultivation plan.")
 
         if postharvest:
             wipe_postharvest(db)

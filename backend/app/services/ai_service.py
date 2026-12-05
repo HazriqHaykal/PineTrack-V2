@@ -12,7 +12,7 @@ from app.models import AILog, Harvest, Transport, Waste, Schedule, QualityTarget
 from app.schemas import AILogCreate
 from app.services.gemini_service import GeminiService, GeminiError
 from typing import Optional, Dict, List, Tuple
-from app.services.yield_calc import farm_yield
+from app.services.yield_calc import GRADES, farm_yield
 from app.services.sulur_insights_service import SulurInsightsService
 import json
 import logging
@@ -305,7 +305,7 @@ class AIService:
 
         Args:
             db: Database session
-            quality_grade: Quality grade (A, B, C, D)
+            quality_grade: Quality grade (AA, A, B, C, D)
             damage_level: Damage level (0-10)
             age_days: Age of produce in days
 
@@ -322,7 +322,7 @@ class AIService:
             prompt = (
                 f"{FARM_CONTEXT}\n\n"
                 "Classify this rejected pineapple produce and choose the best disposal method.\n"
-                f"Quality grade (A best, D worst): {quality_grade}\n"
+                f"Quality grade (AA best, D lowest; every grade is still marketable): {quality_grade}\n"
                 f"Damage level (0-10): {damage_level}\n"
                 f"Age in days since harvest: {age_days}\n\n"
                 "Return the waste type, the disposal method, your confidence between 0 and 1, "
@@ -406,9 +406,17 @@ class AIService:
         for w in waste:
             waste_by_type[w.waste_type] = round(waste_by_type.get(w.waste_type, 0) + w.quantity_kg, 1)
         waste_kg = sum(w.quantity_kg for w in waste)
+        waste_by_cause: Dict[str, float] = {}
+        for w in waste:
+            if w.loss_cause:
+                waste_by_cause[w.loss_cause] = round(waste_by_cause.get(w.loss_cause, 0) + w.quantity_kg, 1)
 
-        open_transports = [t for t in transports if t.status in ("pending", "in_transit")]
-        delivered = [t for t in transports if t.status == "delivered" and t.actual_delivery]
+        # Buyer pickups are reported apart from farm deliveries, never counted as deliveries
+        pickups = [t for t in transports if t.arrangement_type == "buyer_pickup"]
+        farm_deliveries = [t for t in transports if t.arrangement_type != "buyer_pickup"]
+        open_transports = [t for t in farm_deliveries if t.status in ("pending", "in_transit")]
+        open_pickups = [t for t in pickups if t.status in ("pending", "ready")]
+        delivered = [t for t in farm_deliveries if t.status == "delivered" and t.actual_delivery]
         late = [t for t in delivered if t.actual_delivery > t.scheduled_date]
 
         open_tasks = [s for s in schedules if s.status in ("pending", "in_progress")]
@@ -430,7 +438,7 @@ class AIService:
                 "graded_yield": {
                     k: v for k, v in farm_yield([h.yield_breakdown for h in harvests]).items()
                     if k in ("graded_batches", "harvested_kg", "marketable_kg", "marketable_yield_percent",
-                             "grade_kg", "legacy_batches", "ungraded_batches")
+                             "grade_kg", "pending_kg", "legacy_batches", "ungraded_batches")
                 },
                 "ungraded_pending_batches": sum(1 for h in harvests if h.harvest_status == "pending"),
                 "by_field": field_rows,
@@ -440,17 +448,28 @@ class AIService:
                 "total_kg": round(waste_kg, 1),
                 "waste_rate_percent": round(waste_kg / total_kg * 100, 1) if total_kg else 0.0,
                 "by_type_kg": waste_by_type,
+                # Recorded causes only; records without a cause are left out, not guessed
+                "by_cause_kg": waste_by_cause,
             },
             "transport": {
                 "total": len(transports),
-                "pending": sum(1 for t in transports if t.status == "pending"),
-                "in_transit": sum(1 for t in transports if t.status == "in_transit"),
+                "pending": sum(1 for t in farm_deliveries if t.status == "pending"),
+                "in_transit": sum(1 for t in farm_deliveries if t.status == "in_transit"),
                 "delivered": len(delivered),
                 "delivered_late": len(late),
                 "overdue_not_delivered": [
                     {"destination": t.destination, "scheduled_date": str(t.scheduled_date), "status": t.status}
                     for t in open_transports if t.scheduled_date < today
                 ],
+                "buyer_pickups": {
+                    "scheduled": len(open_pickups),
+                    "collected": sum(1 for t in pickups if t.status == "collected"),
+                    "collected_kg": round(sum(t.actual_quantity_kg or 0 for t in pickups if t.status == "collected"), 1),
+                    "overdue_not_collected": [
+                        {"buyer": t.buyer_name, "scheduled_date": str(t.scheduled_date), "status": t.status}
+                        for t in open_pickups if t.scheduled_date < today
+                    ],
+                },
             },
             "tasks": {
                 "open": len(open_tasks),
@@ -513,6 +532,17 @@ class AIService:
                     + ", ".join(f"{t['destination']} ({t['scheduled_date']})" for t in overdue[:3]) + "."
                 ),
                 "confidence": 95, "impact": "Avoid fruit quality loss in transit", "action": "Follow up with drivers",
+            })
+        missed = transport["buyer_pickups"]["overdue_not_collected"]
+        if missed:
+            recs.append({
+                "type": "transport", "priority": "high", "title": f"{len(missed)} buyer collection(s) overdue",
+                "description": (
+                    "These buyer pickups are past their collection date and not confirmed as collected: "
+                    + ", ".join(f"{t['buyer']} ({t['scheduled_date']})" for t in missed[:3]) + "."
+                ),
+                "confidence": 95, "impact": "Release reserved stock or confirm what was collected",
+                "action": "Contact the buyers, then confirm or cancel",
             })
         elif transport["delivered"] and transport["delivered_late"] / transport["delivered"] > 0.2:
             recs.append({
@@ -763,7 +793,7 @@ class AIService:
         age_days: int
     ) -> Tuple[bool, Optional[str]]:
         """Validate waste prediction input data"""
-        valid_grades = ["A", "B", "C", "D"]
+        valid_grades = list(GRADES)
         if quality_grade not in valid_grades:
             return False, f"Quality grade must be one of: {', '.join(valid_grades)}"
 

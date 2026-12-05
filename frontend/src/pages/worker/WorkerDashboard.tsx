@@ -6,8 +6,10 @@ import {
 import WorkerLayout from '../../components/layout/WorkerLayout'
 import { ErrorNote, EmptyState, ICON_STROKE, ListHeading, StatTile, WorkerPage, cardCls } from '../../components/worker/ui'
 import {
-  OverdueBadge, PriorityBadge, TASK_STATUS_META, TaskStatusBadge, byDateTime, formatDay, formatTime, isOverdue, taskLabel,
+  OverdueBadge, PriorityBadge, TASK_STATUS_META, TaskStatusBadge, byDateTime, formatDay, formatTime, isOverdue, taskLabel, taskTitle,
 } from '../../components/schedule/taskMeta'
+import { TaskLinks } from '../../components/schedule/TaskDetailsDialog'
+import CompleteTaskDialog from '../../components/schedule/CompleteTaskDialog'
 import { useFarmToday } from '../../hooks/useFarmToday'
 import { authService } from '../../services/auth'
 import { apiClient, apiErrorMessage } from '../../services/api'
@@ -19,13 +21,14 @@ const TYPE_PATH: Record<string, string> = {
   harvest:               '/harvest-entry',
   sorting_grading:       '/harvest-entry',
   transport:             '/transport-update',
+  pickup_preparation:    '/transport-update',
   transport_preparation: '/transport-update',
   waste_handling:        '/waste-submit',
 }
 
 const QUICK_ACTIONS = [
   { label: tr("New Harvest"), hint: tr("Record and grade a batch"), icon: Sprout,  path: '/harvest-entry' },
-  { label: tr("Deliveries"),  hint: tr("Update transport status"),  icon: Truck,   path: '/transport-update' },
+  { label: tr("Collections & Deliveries"), hint: tr("Pickups and deliveries"), icon: Truck, path: '/transport-update' },
   { label: tr("Log Waste"),   hint: tr("Record unusable produce"),  icon: Recycle, path: '/waste-submit' },
 ]
 
@@ -41,6 +44,7 @@ export default function WorkerDashboard() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState<number | null>(null)
+  const [completing, setCompleting] = useState<Schedule | null>(null)
 
   const load = async () => {
     try {
@@ -48,7 +52,7 @@ export default function WorkerDashboard() {
       // Today's tasks, plus anything older that is still open
       setTasks(data.schedules.filter(t =>
         t.status !== 'cancelled' &&
-        (t.assigned_date === today || (t.assigned_date < today && t.status !== 'completed'))
+        (t.assigned_date === today || isOverdue(t, today))
       ).sort(byDateTime))
       setError('')
     } catch (err) {
@@ -60,20 +64,20 @@ export default function WorkerDashboard() {
 
   useEffect(() => { load() }, [today])
 
-  const setStatus = async (task: Schedule, status: Schedule['status']) => {
-    setBusyId(task.id)
-    try {
-      await apiClient.updateScheduleStatus(task.id, status)
-      await load()
-    } catch (err) {
-      setError(apiErrorMessage(err, tr("Could not update the task.")))
-    } finally {
-      setBusyId(null)
-    }
-  }
-
   const startTask = async (task: Schedule) => {
-    if (task.status === 'pending') await setStatus(task, 'in_progress')
+    if (task.status === 'pending') {
+      setBusyId(task.id)
+      try {
+        await apiClient.startTask(task.id)
+        await load()
+      } catch (err) {
+        setError(apiErrorMessage(err, tr("Could not update the task.")))
+        return
+      } finally {
+        setBusyId(null)
+      }
+    }
+    // Opening the related page never records anything by itself
     const path = TYPE_PATH[task.task_type]
     if (path) navigate(path)
   }
@@ -161,21 +165,24 @@ export default function WorkerDashboard() {
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-2">
-                          <p className={`text-sm font-semibold ${done ? 'text-gray-500 line-through' : 'text-gray-900'}`}>
-                            {taskLabel(task.task_type)}
+                          <p className={`text-base sm:text-sm font-semibold ${done ? 'text-gray-500 line-through' : 'text-gray-900'}`}>
+                            {taskTitle(task)}
                           </p>
                           <PriorityBadge priority={task.priority} />
                         </div>
-                        {task.details && <p className="mt-0.5 text-sm text-gray-600 line-clamp-2 break-words">{task.details}</p>}
+                        <p className="text-xs text-gray-500">{taskLabel(task.task_type)}</p>
+                        {task.details && <p className="mt-1 text-sm text-gray-600 line-clamp-2 break-words">{task.details}</p>}
                         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-gray-500">
                           <TaskStatusBadge status={task.status} />
                           {late && <OverdueBadge />}
                           <span className="inline-flex items-center gap-1">
                             <Clock size={12} strokeWidth={ICON_STROKE} />
-                            {late ? formatDay(task.assigned_date, { day: 'numeric', month: 'short' })
+                            {late && task.assigned_date !== today ? formatDay(task.assigned_date, { day: 'numeric', month: 'short' })
                               : task.scheduled_time ? formatTime(task.scheduled_time) : tr("Any time today")}
+                            {task.due_time && ` · ${tr("by {0}", formatTime(task.due_time))}`}
                           </span>
                         </div>
+                        <div className="mt-1.5"><TaskLinks task={task} /></div>
                       </div>
                     </div>
 
@@ -183,13 +190,13 @@ export default function WorkerDashboard() {
                       <div className="flex gap-2 border-t border-gray-100 px-4 py-2.5">
                         {(task.status === 'pending' || path) && (
                           <button onClick={() => startTask(task)} disabled={busyId === task.id}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60">
+                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60">
                             <PlayCircle size={15} strokeWidth={ICON_STROKE} />
                             {task.status === 'pending' ? tr("Start") : tr("Open")}
                           </button>
                         )}
-                        <button onClick={() => setStatus(task, 'completed')} disabled={busyId === task.id}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-green-700 px-3 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:opacity-60">
+                        <button onClick={() => setCompleting(task)} disabled={busyId === task.id}
+                          className="flex-1 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-green-700 px-3 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:opacity-60">
                           <CheckCircle2 size={15} strokeWidth={2} /> {busyId === task.id ? tr("Saving…") : tr("Mark as Completed")}
                         </button>
                       </div>
@@ -201,6 +208,8 @@ export default function WorkerDashboard() {
           )}
         </div>
       </WorkerPage>
+      <CompleteTaskDialog task={completing} onClose={() => setCompleting(null)}
+        onDone={() => { setCompleting(null); load() }} />
     </WorkerLayout>
   )
 }

@@ -1,10 +1,11 @@
-import { useState } from 'react'
-import { Check, CheckCircle2, ClipboardList, Layers, Scale } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { CheckCircle2, ClipboardList, Recycle } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import WorkerLayout from '../../components/layout/WorkerLayout'
 import GradingFields from '../../components/batch/GradingFields'
-import { GRADES, GRADE_META } from '../../components/batch/GradeBadge'
-import { EMPTY_GRADE_INPUTS, GradeInputs, fmtKg, gradesPayload, previewGrading, sumGrades } from '../../components/batch/grading'
+import QualityFields, { EMPTY_QUALITY, QualityInputs, qualityError, qualityPayload } from '../../components/batch/QualityFields'
+import { GRADES, GRADE_META, PENDING_DOT, REJECTED_DOT } from '../../components/batch/GradeBadge'
+import { EMPTY_GRADE_INPUTS, GradeInputs, fmtKg, gradesPayload, previewGrading } from '../../components/batch/grading'
 import {
   ErrorNote, ICON_STROKE, Section, WorkerPage, inputCls, labelCls, primaryBtn, secondaryBtn,
 } from '../../components/worker/ui'
@@ -17,13 +18,12 @@ const today = () => new Date().toISOString().split('T')[0]
 interface FormState {
   field_section: string
   harvest_date: string
-  /** Typed by hand only for a batch not sorted yet; otherwise the sum of the grades */
   quantity_kg: string
-  not_sorted: boolean
-  ripeness_level: string
   grades: GradeInputs
-  non_marketable: string
-  non_marketable_reason: string
+  rejected: string
+  rejected_reason: string
+  log_waste: boolean
+  quality: QualityInputs
   notes: string
 }
 
@@ -31,67 +31,60 @@ const emptyForm = (): FormState => ({
   field_section: '',
   harvest_date: today(),
   quantity_kg: '',
-  not_sorted: false,
-  ripeness_level: '',
   grades: { ...EMPTY_GRADE_INPUTS },
-  non_marketable: '',
-  non_marketable_reason: 'damaged',
+  rejected: '',
+  rejected_reason: 'damaged',
+  log_waste: true,
+  quality: { ...EMPTY_QUALITY },
   notes: '',
 })
 
-/** The two ways a batch can be recorded, shown as a clear choice */
-const FLOWS = [
-  { sorted: true,  icon: Layers,        title: tr("Sorted and graded"), body: tr("Weigh each grade now. The total is added up for you.") },
-  { sorted: false, icon: ClipboardList, title: tr("Not sorted yet"),    body: tr("Record the total weight; add the grades later from the batch page.") },
-]
+/** Section heading with its letter, so the three steps read in order */
+const step = (letter: string, title: string) => `${letter}. ${title}`
 
 export default function HarvestEntry() {
   const [form, setForm] = useState<FormState>(emptyForm)
   const [submitting, setSubmitting] = useState(false)
-  const [saved, setSaved] = useState<Harvest | null>(null)
+  const [saved, setSaved] = useState<{ harvest: Harvest; loggedWaste: boolean; reason: string } | null>(null)
   const [error, setError] = useState('')
+  const [maturityValues, setMaturityValues] = useState<string[]>([])
   const navigate = useNavigate()
 
-  // Graded batches: the total is the grades plus non-marketable kg, so it always reconciles
-  const total = form.not_sorted ? form.quantity_kg : sumGrades(form.grades, form.non_marketable)
+  // Maturity-index values already used on earlier batches, offered as suggestions
+  useEffect(() => {
+    apiClient.listHarvests(0, 100)
+      .then((d) => setMaturityValues([...new Set(d.items.map((h) => h.maturity_index).filter((v): v is string => !!v))]))
+      .catch(() => setMaturityValues([]))
+  }, [])
+
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((p) => ({ ...p, [key]: value }))
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    const quantity = parseFloat(total)
-    if (!form.field_section.trim()) {
-      setError(tr("Enter the field section."))
-      return
-    }
-    if (!form.not_sorted) {
-      const grading = previewGrading(total, form.grades, [], form.non_marketable)
-      if (grading.empty) {
-        setError(tr("Enter the weight of at least one grade, or choose \"Not sorted yet\" to record the total only."))
-        return
-      }
-      if (grading.error) {
-        setError(tr("Grading breakdown: {0}", grading.error))
-        return
-      }
-    }
-    if (!(quantity > 0)) {
-      setError(tr("Total harvested quantity must be greater than 0 kg."))
-      return
-    }
+    const quantity = parseFloat(form.quantity_kg)
+    if (!form.field_section.trim()) return setError(tr("Enter the field or block."))
+    if (!(quantity > 0)) return setError(tr("Total harvested quantity must be greater than 0 kg."))
+    const grading = previewGrading(form.quantity_kg, form.grades, [], form.rejected)
+    if (grading.error) return setError(tr("Grading breakdown: {0}", grading.error))
+    const quality = qualityError(form.quality, form.harvest_date)
+    if (quality) return setError(quality)
+
+    const rejected = Number(form.rejected) || 0
     setError('')
     setSubmitting(true)
     try {
       const created = await apiClient.createHarvest({
-        field_name:     form.field_section.trim(),
-        harvest_date:   form.harvest_date,
-        quantity_kg:    quantity,
-        grades:         form.not_sorted ? undefined : gradesPayload(form.grades, form.non_marketable),
-        ...(!form.not_sorted && Number(form.non_marketable) > 0
-          ? { non_marketable_kg: Number(form.non_marketable), non_marketable_reason: form.non_marketable_reason }
+        field_name:   form.field_section.trim(),
+        harvest_date: form.harvest_date,
+        quantity_kg:  quantity,
+        grades:       gradesPayload(form.grades, form.rejected),
+        ...(rejected > 0
+          ? { non_marketable_kg: rejected, non_marketable_reason: form.rejected_reason, log_rejected_as_waste: form.log_waste }
           : {}),
-        ripeness_level: form.ripeness_level ? parseFloat(form.ripeness_level) : undefined,
-        notes:          form.notes || undefined,
+        ...qualityPayload(form.quality, 'create'),
+        notes:        form.notes.trim() || undefined,
       })
-      setSaved(created)
+      setSaved({ harvest: created, loggedWaste: rejected > 0 && form.log_waste, reason: form.rejected_reason })
     } catch (err) {
       setError(apiErrorMessage(err, tr("Could not save the harvest. Please try again.")))
     } finally {
@@ -106,66 +99,78 @@ export default function HarvestEntry() {
 
   if (saved) {
     // Figures below come from the backend's calculation, not the preview
-    const q = saved.grade_quantities
-    const sortedOut = saved.rejected_at_sorting_kg ?? 0
+    const h = saved.harvest
+    const q = h.grade_quantities
+    const rejected = h.rejected_at_sorting_kg ?? 0
+    const pending = h.pending_classification_kg ?? 0
+    const wasteLink = `/waste-submit?batch=${h.id}&kg=${rejected}&type=${saved.reason}`
+    const row = (dot: string, name: string, value: number) => (
+      <div key={name} className="flex justify-between">
+        <dt className="flex items-center gap-2 text-gray-600"><span className={`h-2.5 w-2.5 rounded-full ${dot}`} />{name}</dt>
+        <dd className="tabular-nums text-gray-900">{fmtKg(value)}</dd>
+      </div>
+    )
     return (
       <WorkerLayout>
-        <WorkerPage title={tr("Harvest Logged")} subtitle={tr("Batch {0} has been recorded.", saved.batch_number)} narrow>
+        <WorkerPage title={tr("Harvest Logged")} subtitle={tr("Batch {0} has been recorded.", h.batch_number)} narrow>
           <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
             <div className="flex items-center gap-3">
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-green-50 text-green-700">
                 <CheckCircle2 size={22} strokeWidth={ICON_STROKE} />
               </span>
               <div className="min-w-0">
-                <p className="text-sm font-semibold text-gray-900 tabular-nums">{saved.batch_number}</p>
-                <p className="text-xs text-gray-500 truncate">{saved.field_name} · {saved.harvest_date}</p>
+                <p className="text-sm font-semibold text-gray-900 tabular-nums">{h.batch_number}</p>
+                <p className="text-xs text-gray-500 truncate">{h.field_name} · {h.harvest_date}</p>
               </div>
             </div>
 
             <dl className="mt-4 space-y-2 text-sm">
               <div className="flex justify-between">
                 <dt className="text-gray-500">{tr("Total harvested")}</dt>
-                <dd className="font-semibold tabular-nums text-gray-900">{fmtKg(saved.quantity_kg)}</dd>
+                <dd className="font-semibold tabular-nums text-gray-900">{fmtKg(h.quantity_kg)}</dd>
               </div>
               {q ? (
                 <>
-                  {GRADES.map((g) => (
-                    <div key={g} className="flex justify-between">
-                      <dt className="flex items-center gap-2 text-gray-600">
-                        <span className={`h-2.5 w-2.5 rounded-full ${GRADE_META[g].dot}`} />{tr("Grade")} {g}
-                      </dt>
-                      <dd className="tabular-nums text-gray-900">{fmtKg(q[g])}</dd>
-                    </div>
-                  ))}
-                  {sortedOut > 0 && (
-                    <div className="flex justify-between">
-                      <dt className="flex items-center gap-2 text-gray-600">
-                        <span className="h-2.5 w-2.5 rounded-full bg-gray-500" />{tr("Non-marketable")}
-                      </dt>
-                      <dd className="tabular-nums text-gray-900">{fmtKg(sortedOut)}</dd>
-                    </div>
-                  )}
+                  {GRADES.filter((g) => q[g] != null).map((g) => row(GRADE_META[g].dot, tr("Grade {0}", g), q[g] ?? 0))}
+                  {rejected > 0 && row(REJECTED_DOT, tr("Damaged / Rejected"), rejected)}
+                  {pending > 0 && row(PENDING_DOT, tr("Pending classification"), pending)}
                   <div className="flex justify-between border-t border-gray-200 pt-2">
                     <dt className="font-medium text-gray-700">{tr("Marketable")}</dt>
                     <dd className="font-semibold tabular-nums text-green-800">
-                      {fmtKg(saved.marketable_yield_kg)} ({saved.marketable_yield_percent}%)
+                      {fmtKg(h.marketable_yield_kg)} ({h.marketable_yield_percent}%)
                     </dd>
                   </div>
                 </>
               ) : (
                 <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900">
-                  {tr("Not graded yet. When sorting is done, open the batch and use Grading & Yield to record the grades.")}
+                  {tr("Not graded yet. When sorting is done, open the batch and use Quality & Grading to record the grades.")}
                 </p>
               )}
             </dl>
-            {sortedOut > 0 && (
-              <p className="mt-3 text-xs text-gray-500">{tr("The non-marketable fruit was logged in Waste Management for this batch.")}</p>
-            )}
           </section>
+
+          {rejected > 0 && (
+            <section className="flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+              <Recycle size={18} strokeWidth={ICON_STROKE} className="mt-0.5 shrink-0 text-gray-500" />
+              <div className="min-w-0 flex-1 text-sm">
+                {saved.loggedWaste ? (
+                  <p className="text-gray-700">{tr("The {0} of damaged / rejected fruit was recorded in Waste Management for this batch.", fmtKg(rejected))}</p>
+                ) : (
+                  <>
+                    <p className="text-gray-700">{tr("{0} of damaged / rejected fruit is not in Waste Management yet.", fmtKg(rejected))}</p>
+                    <button type="button" onClick={() => navigate(wasteLink)}
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-800 hover:bg-gray-50">
+                      {tr("Record in Waste Management")}
+                    </button>
+                  </>
+                )}
+              </div>
+            </section>
+          )}
 
           <div className="grid gap-2 sm:grid-cols-2">
             <button onClick={resetForm} className={primaryBtn}>{tr("Log Another Harvest")}</button>
-            <button onClick={() => navigate(`/harvest/${saved.id}?tab=grading`)} className={secondaryBtn}>{tr("View This Batch")}</button>
+            <button onClick={() => navigate(`/harvest/${h.id}?tab=grading`)} className={secondaryBtn}>{tr("View This Batch")}</button>
           </div>
         </WorkerPage>
       </WorkerLayout>
@@ -183,108 +188,53 @@ export default function HarvestEntry() {
         }>
         <form onSubmit={handleSubmit} className="space-y-5" noValidate>
 
-          <Section title={tr("Harvest Information")} description={tr("The batch number is assigned automatically when you submit.")}>
+          <Section title={step('A', tr("Harvest Information"))} description={tr("The batch number is assigned automatically when you submit.")}>
             <div>
-              <label htmlFor="field_section" className={labelCls}>{tr("Field section")} <span className="text-red-600">*</span></label>
+              <label htmlFor="field_section" className={labelCls}>{tr("Field / Block")} <span className="text-red-600">*</span></label>
               <input id="field_section" type="text" placeholder={tr("e.g. Block A-3, Row 12")} value={form.field_section}
-                onChange={e => setForm(p => ({ ...p, field_section: e.target.value }))} className={inputCls} />
+                onChange={(e) => set('field_section', e.target.value)} className={inputCls} />
             </div>
-
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label htmlFor="harvest_date" className={labelCls}>{tr("Harvest date")}</label>
                 <input id="harvest_date" type="date" max={today()} value={form.harvest_date}
-                  onChange={e => setForm(p => ({ ...p, harvest_date: e.target.value }))} className={inputCls} />
+                  onChange={(e) => set('harvest_date', e.target.value)} className={inputCls} />
               </div>
               <div>
-                <div className="flex items-baseline justify-between">
-                  <label htmlFor="ripeness" className={labelCls}>{tr("Ripeness")} <span className="font-normal text-gray-500">{tr("(optional, 0–10)")}</span></label>
-                  {form.ripeness_level && (
-                    <button type="button" onClick={() => setForm(p => ({ ...p, ripeness_level: '' }))}
-                      className="text-xs font-medium text-gray-500 hover:text-gray-800">{tr("Clear")}</button>
-                  )}
-                </div>
-                <div className="flex h-[42px] items-center gap-3 rounded-lg border border-gray-200 bg-white px-3.5">
-                  <input id="ripeness" type="range" min="0" max="10" step="0.5"
-                    value={form.ripeness_level || '5'}
-                    onChange={e => setForm(p => ({ ...p, ripeness_level: e.target.value }))}
-                    className="flex-1 accent-green-700" />
-                  <span className={`w-14 shrink-0 whitespace-nowrap text-right text-sm tabular-nums ${form.ripeness_level ? 'font-semibold text-gray-900' : 'text-gray-400'}`}>
-                    {form.ripeness_level ? `${form.ripeness_level}/10` : tr("Not set")}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </Section>
-
-          <Section title={tr("Grading Breakdown")}>
-            <div role="radiogroup" aria-label={tr("Has the batch been sorted?")} className="grid gap-2.5 sm:grid-cols-2">
-              {FLOWS.map(({ sorted, icon: Icon, title, body }) => {
-                const active = form.not_sorted !== sorted
-                return (
-                  <button key={title} type="button" role="radio" aria-checked={active}
-                    onClick={() => setForm(p => ({ ...p, not_sorted: !sorted }))}
-                    className={`relative flex items-start gap-3 rounded-lg border p-3 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 ${
-                      active ? 'border-green-700 bg-green-50 ring-1 ring-green-700' : 'border-gray-200 bg-white hover:border-gray-300'
-                    }`}>
-                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${active ? 'bg-white text-green-800' : 'bg-gray-100 text-gray-600'}`}>
-                      <Icon size={17} strokeWidth={ICON_STROKE} />
-                    </span>
-                    <span className="min-w-0 pr-5">
-                      <span className={`block text-sm font-semibold ${active ? 'text-green-900' : 'text-gray-900'}`}>{title}</span>
-                      <span className="block text-xs leading-snug text-gray-600">{body}</span>
-                    </span>
-                    {active && <Check size={15} strokeWidth={2.5} className="absolute right-2.5 top-2.5 text-green-700" aria-hidden />}
-                  </button>
-                )
-              })}
-            </div>
-
-            {form.not_sorted ? (
-              <div>
-                <label htmlFor="quantity_kg" className={labelCls}>{tr("Total harvested (kg)")} <span className="text-red-600">*</span></label>
+                <label htmlFor="quantity_kg" className={labelCls}>{tr("Total harvested quantity (kg)")} <span className="text-red-600">*</span></label>
                 <input id="quantity_kg" type="number" inputMode="decimal" placeholder="0.00" min="0.01" step="0.01"
-                  value={form.quantity_kg} onChange={e => setForm(p => ({ ...p, quantity_kg: e.target.value }))}
+                  value={form.quantity_kg} onChange={(e) => set('quantity_kg', e.target.value)}
                   className={`${inputCls} tabular-nums`} />
-                <p className="mt-1.5 text-xs text-gray-500">
-                  {tr("The batch is saved as not graded. Missing grades are not counted as poor quality.")}
-                </p>
               </div>
-            ) : (
-              <>
-                <p className="text-xs text-gray-600">
-                  {tr("Weigh each grade after sorting, plus any fruit that cannot be sold. Leave a field blank if there is none.")}
-                </p>
-                <GradingFields
-                  touch
-                  autoTotal
-                  total={total}
-                  values={form.grades}
-                  onChange={grades => setForm(p => ({ ...p, grades }))}
-                  nonMarketable={form.non_marketable}
-                  onNonMarketableChange={v => setForm(p => ({ ...p, non_marketable: v }))}
-                  reason={form.non_marketable_reason}
-                  onReasonChange={v => setForm(p => ({ ...p, non_marketable_reason: v }))}
-                  emptyHint={tr("The total harvested weight is added up from the grades and non-marketable fruit.")}
-                  idPrefix="entry-grade"
-                />
-                <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-white px-4 py-3">
-                  <span className="flex items-center gap-2 text-sm font-medium text-gray-700">
-                    <Scale size={16} strokeWidth={ICON_STROKE} className="text-gray-500" /> {tr("Total harvested")}
-                  </span>
-                  <span className="text-lg font-bold tabular-nums text-gray-900" aria-live="polite">
-                    {total ? fmtKg(Number(total)) : '0 kg'}
-                  </span>
-                </div>
-              </>
-            )}
+            </div>
           </Section>
 
-          <Section title={tr("Additional Information")}>
+          <Section title={step('B', tr("Grading Breakdown"))}
+            description={tr("Weigh each grade after sorting. Leave a grade blank if there is none. Anything not sorted yet stays pending.")}>
+            <GradingFields
+              touch
+              total={form.quantity_kg}
+              values={form.grades}
+              onChange={(grades) => set('grades', grades)}
+              nonMarketable={form.rejected}
+              onNonMarketableChange={(v) => set('rejected', v)}
+              reason={form.rejected_reason}
+              onReasonChange={(v) => set('rejected_reason', v)}
+              logWaste={form.log_waste}
+              onLogWasteChange={(v) => set('log_waste', v)}
+              emptyHint={tr("No grades entered: the batch is saved as not graded, and you can add the grades later from the batch page.")}
+              idPrefix="entry-grade"
+            />
+          </Section>
+
+          <Section title={step('C', tr("Optional Quality Measurements"))} description={tr("Fill in only what was measured.")}>
+            <QualityFields values={form.quality} onChange={(quality) => set('quality', quality)}
+              harvestDate={form.harvest_date} suggestions={maturityValues} idPrefix="entry-quality"
+              inputCls={inputCls} labelCls={labelCls} />
             <div>
-              <label htmlFor="notes" className={labelCls}>{tr("Notes")} <span className="font-normal text-gray-500">{tr("(optional)")}</span></label>
-              <textarea id="notes" placeholder={tr("Observations, issues or remarks")} rows={3} value={form.notes}
-                onChange={e => setForm(p => ({ ...p, notes: e.target.value }))} className={`${inputCls} resize-none`} />
+              <label htmlFor="notes" className={labelCls}>{tr("Notes")}</label>
+              <textarea id="notes" placeholder={tr("Observations, issues or remarks")} rows={2} value={form.notes}
+                onChange={(e) => set('notes', e.target.value)} className={`${inputCls} resize-none`} />
             </div>
           </Section>
 

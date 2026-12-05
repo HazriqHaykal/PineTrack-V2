@@ -44,7 +44,8 @@ export interface PaginatedResponse<T> {
 
 export type HarvestStatus = 'pending' | 'graded' | 'processed' | 'rejected'
 
-export type GradeLetter = 'A' | 'B' | 'C' | 'D'
+/** Seri Nenas Farm's five grades, best first; set by the farmer mainly on fruit size and weight */
+export type GradeLetter = 'AA' | 'A' | 'B' | 'C' | 'D'
 
 /** kg per grade as entered by the farmer; grades left out count as 0 kg */
 export type GradeQuantities = Partial<Record<GradeLetter, number>>
@@ -62,11 +63,16 @@ export interface Harvest {
   field_name: string
   harvest_date: string
   quantity_kg: number
-  /** A-D, "mixed" for a breakdown with several grades, or "ungraded" */
+  /** AA-D, "mixed" for a breakdown with several grades, or "ungraded" */
   quality_grade: string
   /** Sent when creating or re-grading a batch */
   grades?: GradeQuantities
-  ripeness_level?: number
+  /** Legacy 0-10 ripeness, kept on older records */
+  ripeness_level?: number | null
+  /** Optional quality measurements */
+  maturity_index?: string | null
+  hormone_application_date?: string | null
+  brix?: number | null
   harvest_status: HarvestStatus
   spoilage_kg: number
   rejected_kg: number
@@ -75,7 +81,8 @@ export interface Harvest {
   spoilage_rate_percent: number
   rejection_rate_percent: number
   grading_basis: GradingBasis
-  grade_quantities: Record<GradeLetter, number> | null
+  /** Stored grades only: batches graded on A-D before AA existed have no AA key */
+  grade_quantities: Partial<Record<GradeLetter, number>> | null
   marketable_grades: GradeLetter[] | null
   graded_marketable_kg: number | null
   /** Grades the marketability policy excludes */
@@ -83,6 +90,8 @@ export interface Harvest {
   /** Non-marketable kg sorted out at harvest (part of rejected_kg, logged as waste) */
   rejected_at_sorting_kg: number | null
   rejected_after_grading_kg: number | null
+  /** Not classified yet; neither marketable nor a loss */
+  pending_classification_kg: number | null
   grading_yield_percent: number | null
   grading_policy_version: number | null
   notes?: string
@@ -100,6 +109,7 @@ export interface FarmYield {
   non_marketable_kg: number
   spoilage_kg: number
   rejected_kg: number
+  pending_kg: number
   marketable_yield_percent: number | null
   grading_yield_percent: number | null
   grade_kg: Record<GradeLetter, number>
@@ -129,6 +139,7 @@ export interface BatchGrading {
   non_marketable_kg: number | null
   rejected_at_sorting_kg: number | null
   rejected_after_grading_kg: number | null
+  pending_classification_kg: number | null
   spoilage_kg: number
   rejected_kg: number
   marketable_kg: number
@@ -163,19 +174,40 @@ export interface QualityTargets {
   updated_at: string
 }
 
+export type ArrangementType = 'buyer_pickup' | 'farm_delivery'
+
+/**
+ * A buyer pickup (Scheduled → Ready → Collected) or a farm delivery
+ * (Scheduled → In Transit → Delivered); "pending" is Scheduled.
+ */
 export interface Transport {
   id: number
+  /** null only for a historical record that could not be classified */
+  arrangement_type?: ArrangementType | null
   harvest_id?: number | null
   batch_number?: string | null
+  /** Delivery: the driving worker. Pickup: the farm staff handling the collection (optional). */
   driver_id?: number | null
+  /** Pickup: the farm's collection point, filled in by the backend */
   destination: string
-  status: 'pending' | 'in_transit' | 'delivered' | 'cancelled'
+  status: 'pending' | 'ready' | 'in_transit' | 'collected' | 'delivered' | 'cancelled'
   scheduled_date: string
   actual_delivery?: string | null
   driver_name: string
   vehicle_number: string
+  /** Planned quantity */
   cargo_weight_kg?: number | null
   notes?: string | null
+  buyer_name?: string | null
+  buyer_contact?: string | null
+  /** Quantity actually collected (pickups) */
+  actual_quantity_kg?: number | null
+  /** Collected or delivered quantity once completed */
+  fulfilled_kg?: number | null
+  completed_at?: string | null
+  confirmed_by_id?: number | null
+  confirmed_by_name?: string | null
+  confirmation_notes?: string | null
   user_id?: number
   created_at: string
   updated_at?: string
@@ -183,13 +215,41 @@ export interface Transport {
 
 export interface TransportEfficiency {
   total_transports: number
+  /** Farm deliveries only */
   delivered: number
   in_transit: number
+  /** Scheduled, both arrangements */
   pending: number
+  ready?: number
+  collected?: number
+  cancelled?: number
+  /** Farm deliveries only */
   delivery_rate_percent: number
   on_time_rate_percent?: number
   avg_delivery_days?: number
+  by_arrangement?: {
+    buyer_pickup: {
+      total: number; scheduled: number; ready: number; completed: number; cancelled: number; overdue: number
+      planned_kg: number; collected_kg: number; collected_vs_planned_percent: number | null; completion_rate_percent: number
+    }
+    farm_delivery: {
+      total: number; scheduled: number; in_transit: number; completed: number; cancelled: number; overdue: number
+      delivered_kg: number; completion_rate_percent: number
+    }
+  }
+  unclassified?: number
 }
+
+export type LossCause =
+  | 'rodent_attack' | 'other_pest' | 'physical_damage' | 'overripening' | 'disease_decay' | 'handling_damage' | 'other_unknown'
+export type HandlingMethod = 'animal_feed' | 'composting' | 'processing' | 'safe_disposal' | 'other'
+/**
+ * grading: found when the batch was graded (explains rejection already recorded)
+ * post_grading: a new loss after grading (recorded once, as batch spoilage)
+ * operational: not additional harvested fruit (no stock effect)
+ * null: older record that explains losses already on its batch
+ */
+export type LossStage = 'grading' | 'post_grading' | 'operational'
 
 export interface Waste {
   id: number
@@ -198,11 +258,26 @@ export interface Waste {
   waste_type: 'rotten' | 'damaged' | 'overripe' | 'unused_parts' | 'other'
   quantity_kg: number
   classification: 'compostable' | 'recyclable' | 'non-recyclable'
+  /** Free text on older records */
   disposal_method?: string | null
   notes?: string | null
+  loss_cause?: LossCause | null
+  /** What was actually done with it */
+  handling_method?: HandlingMethod | null
+  loss_stage?: LossStage | null
   recorded_by?: number
   waste_date?: string
   created_at: string
+}
+
+/** Estimated Net Benefit = revenue + savings - handling cost, from the farm's configured rates */
+export interface WasteValuation {
+  method: HandlingMethod | null
+  estimated: boolean
+  revenue: number | null
+  savings: number | null
+  handling_cost: number | null
+  net_benefit: number | null
 }
 
 export interface WasteStats {
@@ -210,22 +285,97 @@ export interface WasteStats {
   total_waste_kg: number
   by_type: Record<string, number>
   by_classification: Record<string, number>
+  by_cause?: Record<string, number>
+  by_handling_method?: Record<string, number>
+  by_stage?: Record<string, number>
+  top_cause?: { cause: LossCause; label: string; kg: number } | null
+  rejected_produce_kg?: number
+  waste_percentage?: number
+  recovery_estimate?: {
+    records: number; kg: number; revenue: number; savings: number; handling_cost: number; net_benefit: number
+    not_estimated_records: number
+  }
 }
 
+/** Instant rule-based suggestion for the waste form (no AI) */
+export interface HandlingSuggestion {
+  route: RecoveryRoute
+  route_label: string
+  method: HandlingMethod | null
+  method_label: string | null
+  action: string
+  explanation: string
+  alternatives: string[]
+  warning: string
+  /** Methods the safety rules do not allow for this waste, with the reason */
+  restricted: Partial<Record<HandlingMethod, string>>
+  source: 'rules'
+}
+
+/** Farm-configured planning rates in RM per kg; null = not configured */
+export interface WasteRate {
+  revenue_per_kg: number | null
+  saving_per_kg: number | null
+  cost_per_kg: number | null
+}
+
+/** A post-harvest task: the admin assigns it, the worker reports progress */
 export interface Schedule {
   id: number
   worker_id: number
   worker_name?: string
+  /** false when the assigned account has been deactivated */
+  worker_active?: boolean
   task_type:
-    | 'inspection' | 'sorting_grading' | 'packaging' | 'transport_preparation' | 'transport' | 'waste_handling'
-    | 'harvest' | 'maintenance' | 'other'
+    | 'harvest' | 'inspection' | 'sorting_grading' | 'packaging' | 'pickup_preparation' | 'transport_preparation'
+    | 'waste_handling' | 'other'
+    // legacy, still shown on older tasks
+    | 'transport' | 'maintenance'
+  /** null on tasks created before titles existed */
+  title?: string | null
   assigned_date: string
   scheduled_time?: string | null
+  /** Optional "complete by" time on the scheduled date */
+  due_time?: string | null
   status: 'pending' | 'in_progress' | 'completed' | 'cancelled'
   details?: string | null
   priority?: 'low' | 'medium' | 'high'
+  harvest_id?: number | null
+  transport_id?: number | null
+  batch_number?: string | null
+  transport_label?: string | null
+  transport_arrangement_type?: ArrangementType | null
+  created_by_id?: number | null
+  created_by_name?: string | null
+  /** Server timestamps; null when the step was skipped or the task predates tracking */
+  started_at?: string | null
+  completed_at?: string | null
+  completed_by_id?: number | null
+  completed_by_name?: string | null
+  completion_notes?: string | null
+  /** Computed by the server in Asia/Kuala_Lumpur */
+  is_overdue?: boolean
   created_at: string
   updated_at?: string
+}
+
+export interface TaskProgressRow {
+  assigned: number
+  pending: number
+  in_progress: number
+  completed: number
+  overdue: number
+  completion_rate_percent: number | null
+}
+
+export interface TaskProgress {
+  period: '7d' | '30d' | 'month'
+  start_date: string
+  end_date: string
+  timezone: string
+  definition: string
+  totals: TaskProgressRow
+  workers: (TaskProgressRow & { worker_id: number; name: string; active: boolean })[]
 }
 
 export interface AIHarvestPrediction {
@@ -333,6 +483,21 @@ export interface SulurOnlySnapshot {
 
 /** GET /analytics/sulur. Quantities are sulur pieces, never kg. */
 export interface SulurPeriodKpis { stock_in: number; planted: number; sold: number; damaged: number; movements: number }
+/** One Sulur stock movement (backend SulurMovementResponse) */
+export interface SulurMovement {
+  id: number
+  batch_id: number
+  batch_code: string | null
+  user_id: number
+  recorded_by_name: string | null
+  movement_type: string
+  quantity: number
+  destination_or_plot: string | null
+  movement_date: string
+  remarks: string | null
+  created_at: string
+}
+
 export interface SulurAnalytics {
   generated_at: string
   unit: string
@@ -395,7 +560,8 @@ export interface AnalyticsOverview {
   grading: FarmYield
   yield_trend: { month: string; graded_batches: number; harvested_kg: number; marketable_kg: number; marketable_yield_percent: number | null }[]
   waste_by_type: { type: string; kg: number }[]
-  transport_trend: { month: string; delivered: number; delayed: number }[]
+  /** delivered/delayed: farm deliveries; collected/collection_overdue: buyer pickups */
+  transport_trend: { month: string; delivered: number; delayed: number; collected?: number; collection_overdue?: number }[]
   worker_performance: { worker_id: number; name: string; tasks: number; completed: number }[]
   recent_harvests: { id: number; batch_number: string; field: string; date: string; kg: number; grade: string; worker: string }[]
   alerts: { level: 'warning' | 'info' | 'success'; msg: string; link: string | null }[]
@@ -405,6 +571,8 @@ export interface AnalyticsOverview {
 
 export interface AppSettings {
   farm_name: string
+  /** Collection point for buyer pickups */
+  farm_location?: string
   timezone: string
   language: string
   notifications: Record<string, boolean>
@@ -440,17 +608,27 @@ export interface BatchQuantities {
   /** Grades the marketability policy excludes (none by default) */
   non_marketable_kg: number
   rejected_at_sorting_kg: number
+  /** Harvested kg not classified yet (grade-based batches) */
+  pending_classification_kg: number
   marketable_kg: number
   pending_kg: number
   in_transit_kg: number
   reserved_kg: number
+  /** Farm deliveries completed */
   delivered_kg: number
+  /** Buyer pickups confirmed (actual quantity) */
+  collected_kg: number
+  /** delivered + collected */
+  fulfilled_kg: number
   dispatched_kg: number
   available_kg: number
   withheld_kg: number
   over_allocated_kg: number
   unquantified_transports: number
   waste_recorded_kg: number
+  waste_at_grading_kg?: number
+  waste_post_grading_kg?: number
+  waste_operational_kg?: number
   recorded_losses_kg: number
   unclassified_losses_kg: number
   waste_exceeds_losses_kg: number
@@ -495,6 +673,7 @@ export interface BatchSummary {
   marketable_kg: number
   reserved_kg: number
   delivered_kg: number
+  collected_kg?: number
   available_kg: number
 }
 
@@ -502,30 +681,30 @@ export interface BatchSummary {
 
 export type RecoveryRoute = 'processing' | 'low_grade' | 'feed' | 'compost' | 'dispose' | 'review'
 
-/** Assumed RM/kg range for a handling route; null when no value is estimated */
-export interface RecoveryRate {
-  route: RecoveryRoute
+/** The farm's configured rate for a handling method */
+export interface RecoveryRate extends WasteRate {
+  method: HandlingMethod
   label: string
-  low: number | null
-  high: number | null
-  basis: string
 }
 
 export interface WasteAnalysis {
   waste_id: number
   route: RecoveryRoute
   route_label: string
+  /** The handling method the route corresponds to; null for manual review */
+  method: HandlingMethod | null
+  method_label: string | null
   action: string
   explanation: string
   alternatives: string[]
   warning: string
   suitable_for_reuse: boolean
   confidence: number
-  /** quantity x assumed rate, calculated by the backend (never by the model) */
-  value_low: number | null
-  value_high: number | null
-  rate_low: number | null
-  rate_high: number | null
+  /** The suggestion was replaced because the safety rules forbid it for this waste */
+  safety_override: boolean
+  restricted: Partial<Record<HandlingMethod, string>>
+  /** If handled as recommended, from configured rates (never from the model) */
+  valuation: WasteValuation
   source: 'gemini' | 'rules'
   model_version: string
   analysed_at: string
@@ -543,34 +722,83 @@ export interface WasteAnalysisList {
 
 export type PlannerMode = 'target_profit' | 'forecast'
 
-/** Money in RM, quantities in kg, land in ha; variable cost is per marketable kg */
+export type PlannerGrade = 'AA' | 'A' | 'B' | 'C' | 'D'
+export type LabourBasis = 'per_marketable_kg' | 'per_hectare' | 'per_worker_day' | 'per_cycle'
+export type FertiliserBasis = 'per_hectare' | 'per_cycle'
+
+export interface GradePricing {
+  prices: Partial<Record<PlannerGrade, number>>
+  /** historical: the recorded grade mix, resolved on the server; manual: mix_percent */
+  mix_source: 'historical' | 'manual'
+  mix_percent?: Partial<Record<PlannerGrade, number>>
+}
+
+/**
+ * Money in RM, quantities in kg, land in ha. Variable cost is per marketable kg,
+ * excluding labour entered separately. Each expense is entered once, in one unit.
+ */
 export interface PlannerInput {
   mode: PlannerMode
-  selling_price_per_kg: number
+  selling_price_per_kg?: number
   variable_cost_per_kg: number
-  fixed_cost: number
   marketable_yield_percent: number
   productivity_kg_per_ha: number
   target_profit?: number
   planned_harvest_kg?: number
   land_area_ha?: number
+  labour_cost?: number
+  labour_basis?: LabourBasis
+  labour_worker_days?: number
+  fertiliser_cost?: number
+  fertiliser_basis?: FertiliserBasis
+  land_rental_per_ha?: number
+  /** Other fixed operational costs per planning cycle */
+  fixed_cost?: number
+  grade_pricing?: GradePricing
+}
+
+export type PlannerCostKey = 'variable' | 'labour' | 'fertiliser' | 'land_rental' | 'other_fixed'
+
+export interface PlannerCostLine {
+  key: PlannerCostKey
+  basis: string
+  entered: boolean
+  rate: number | null
+  worker_days: number | null
+  amount: number
 }
 
 export interface PlannerResult {
   mode: PlannerMode
   calculation_version: string
   harvest_kg: number
+  required_harvest_exact_kg: number | null
   marketable_kg: number
   land_ha: number
   revenue: number
   variable_cost: number
+  labour_cost: number
+  fertiliser_cost: number
+  land_rental_cost: number
   fixed_cost: number
+  per_kg_cost: number
+  area_cost: number
+  fixed_costs_total: number
   total_cost: number
   profit: number
   profit_margin_percent: number | null
   contribution_per_kg: number
+  contribution_per_harvested_kg: number | null
+  break_even_harvest_kg: number | null
   break_even_marketable_kg: number | null
+  break_even_land_ha: number | null
   harvest_source: 'required' | 'planned_harvest' | 'land_area'
+  price_basis: 'average' | 'grade'
+  effective_price_per_kg: number | null
+  grade_mix_source: 'historical' | 'manual' | null
+  grade_mix_history: { period_start: string; period_end: string; included_batches: number } | null
+  grade_revenue: { grade: PlannerGrade; share_percent: number; marketable_kg: number; price_per_kg: number; revenue: number }[] | null
+  cost_breakdown: PlannerCostLine[]
   assumptions: Record<string, number | string | null>
   notes: string[]
   disclaimer: string
@@ -584,7 +812,7 @@ export interface PlannerScenarioResult {
 }
 
 export interface WhatIfResult {
-  scenarios: { label: string; inputs: Record<string, number>; result: PlannerResult | null; error: string | null }[]
+  scenarios: { label: string; inputs: Record<string, number | null>; result: PlannerResult | null; error: string | null }[]
   rules: { field: string; label: string; unit: string; conservative: string; optimistic: string }[]
   note: string
 }
@@ -603,4 +831,9 @@ export interface HistoricalYield {
   min_batches: number
   rules: string
   message: string | null
+  grade_mix_available: boolean
+  grade_mix_percent: Record<PlannerGrade, number> | null
+  grade_kg: Record<PlannerGrade, number>
+  pending_kg: number
+  grade_mix_rules: string
 }

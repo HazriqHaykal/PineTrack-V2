@@ -9,6 +9,7 @@ import logging
 from sqlalchemy import text
 from app.config import Base, engine, is_sqlite, settings
 from app import models  # noqa: F401 - registers the tables on Base.metadata
+from app.schema_upgrade import upgrade_schema
 from app.routers import auth, harvest, transport, waste, schedule, ai, reports, users, analytics, planner, sulur
 
 logging.basicConfig(level=logging.INFO)
@@ -35,6 +36,8 @@ def enable_row_level_security() -> None:
 async def lifespan(app: FastAPI):
     # Create any missing tables so a fresh database works out of the box
     Base.metadata.create_all(bind=engine)
+    # Add new columns and the AA grade to existing tables (non-destructive, idempotent)
+    upgrade_schema(engine)
     if not is_sqlite:
         enable_row_level_security()
     yield

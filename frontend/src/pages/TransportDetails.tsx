@@ -6,8 +6,10 @@ import WorkerLayout from '../components/layout/WorkerLayout'
 import { ConfirmDialog, btnSecondary } from '../components/ui/Dialog'
 import { eventInfo } from '../components/batch/eventInfo'
 import {
-  NEXT_ACTION, SIDE_ACTIONS, StatusAction, TRANSPORT_STATUS_META, TransportStatus, TransportStatusBadge, isLockedDelivery,
+  ArrangementBadge, StatusAction, TRANSPORT_STATUS_META, TransportStatus, TransportStatusBadge,
+  counterparty, isLockedDelivery, isPickup, nextAction, sideActions,
 } from '../components/transport/TransportStatus'
+import ConfirmCollectionDialog from '../components/transport/ConfirmCollectionDialog'
 import { apiClient, apiErrorMessage } from '../services/api'
 import { authService } from '../services/auth'
 import { BatchEvent, Transport } from '../types'
@@ -28,23 +30,31 @@ type HistoryState =
 
 // ── Stepper ──────────────────────────────────────────────────────────────────
 
-const FLOW: TransportStatus[] = ['pending', 'in_transit', 'delivered']
+const DELIVERY_FLOW: TransportStatus[] = ['pending', 'in_transit', 'delivered']
+const PICKUP_FLOW: TransportStatus[] = ['pending', 'ready', 'collected']
 
-function DeliveryStepper({ t, dispatchedAt }: { t: Transport; dispatchedAt?: string }) {
+function DeliveryStepper({ t, dispatchedAt, readyAt }: { t: Transport; dispatchedAt?: string; readyAt?: string }) {
+  const pickup = isPickup(t)
+  const flow = pickup ? PICKUP_FLOW : DELIVERY_FLOW
   const cancelled = t.status === 'cancelled'
-  const currentIdx = FLOW.indexOf(t.status)
+  // Ready is optional: a pickup collected straight from Scheduled shows it as skipped
+  const currentIdx = flow.indexOf(t.status)
+  const skippedReady = pickup && t.status === 'collected' && !readyAt
   // Only dates the backend actually stores, or that the event log recorded
   const dates: Record<string, string | undefined> = {
     pending: tr("Planned {0}", fmtDate(t.scheduled_date)),
+    ready: readyAt ? tr("Ready {0}", fmtTime(readyAt)) : skippedReady ? tr("Skipped (optional)") : undefined,
     in_transit: dispatchedAt ? tr("Dispatched {0}", fmtTime(dispatchedAt)) : undefined,
+    collected: t.completed_at ? tr("Collected {0}", fmtTime(t.completed_at)) : undefined,
     delivered: t.actual_delivery ? tr("Delivered {0}", fmtDate(t.actual_delivery)) : undefined,
   }
 
   return (
     <div>
-      <ol className={`flex items-start ${cancelled ? 'opacity-50' : ''}`} aria-label={tr("Delivery progress")}>
-        {FLOW.map((s, i) => {
-          const done = !cancelled && (i < currentIdx || (i === currentIdx && s === 'delivered'))
+      <ol className={`flex items-start ${cancelled ? 'opacity-50' : ''}`} aria-label={pickup ? tr("Collection progress") : tr("Delivery progress")}>
+        {flow.map((s, i) => {
+          const final = s === 'delivered' || s === 'collected'
+          const done = !cancelled && (i < currentIdx || (i === currentIdx && final))
           const current = !cancelled && i === currentIdx
           return (
             <li key={s} className="relative flex flex-1 flex-col items-center text-center min-w-0" aria-current={current ? 'step' : undefined}>
@@ -73,7 +83,9 @@ function DeliveryStepper({ t, dispatchedAt }: { t: Transport; dispatchedAt?: str
       {cancelled && (
         <p className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">
           <Ban size={16} strokeWidth={1.75} className="shrink-0 mt-0.5" />
-          <span><span className="font-semibold">{tr("Cancelled.")}</span> {tr("This delivery was called off and its cargo no longer counts against any batch.")}</span>
+          <span><span className="font-semibold">{tr("Cancelled.")}</span> {pickup
+            ? tr("This pickup was called off before collection; its quantity no longer counts against any batch.")
+            : tr("This delivery was called off and its cargo no longer counts against any batch.")}</span>
         </p>
       )}
     </div>
@@ -93,6 +105,7 @@ export default function TransportDetails() {
   const [loading, setLoading] = useState(true)
   const [history, setHistory] = useState<HistoryState>({ state: 'loading' })
   const [pending, setPending] = useState<{ kind: 'status'; action: StatusAction } | { kind: 'delete' } | null>(null)
+  const [collecting, setCollecting] = useState(false)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -158,6 +171,7 @@ export default function TransportDetails() {
 
   const Layout = isAdmin ? AdminLayout : WorkerLayout
   const backPath = isAdmin ? '/transport' : '/transport-update'
+  const start = (a: StatusAction) => (a.collect ? setCollecting(true) : setPending({ kind: 'status', action: a }))
 
   let body: React.ReactNode
   if (loading && !t) {
@@ -185,28 +199,52 @@ export default function TransportDetails() {
       </div>
     )
   } else if (t) {
-    const next = NEXT_ACTION[t.status]
-    // Workers reach this page only for deliveries they created or drive, so the forward step is theirs to take
-    const side = isAdmin ? SIDE_ACTIONS[t.status] : []
+    const pickup = isPickup(t)
+    const next = nextAction(t)
+    // Workers reach this page only for arrangements they created or are assigned to, so these steps are theirs to take
+    const side = sideActions(t, isAdmin)
     const locked = isLockedDelivery(t)
-    const dispatchedAt = history.state === 'ready'
-      ? history.items.filter((e) => e.event_type === 'transport_dispatched').map((e) => e.created_at).sort().pop()
+    const eventAt = (type: string) => history.state === 'ready'
+      ? history.items.filter((e) => e.event_type === type).map((e) => e.created_at).sort().pop()
       : undefined
+    const dispatchedAt = eventAt('transport_dispatched')
+    const readyAt = eventAt('transport_ready')
+    const muted = (s: string) => <span className="text-gray-500">{s}</span>
+    const staff = t.driver_id ? t.driver_name || tr("Assigned worker") : null
 
-    const facts: [string, React.ReactNode][] = [
-      [tr("Harvest batch"), t.harvest_id && history.state === 'denied'
-        ? <>{t.batch_number ?? tr("Batch #{0}", t.harvest_id)}</>
-        : t.harvest_id
-        ? <Link to={`/harvest/${t.harvest_id}`} className="text-green-800 hover:underline">{t.batch_number ?? tr("Batch #{0}", t.harvest_id)}</Link>
-        : <span className="text-gray-500">{tr("Unlinked (external cargo)")}</span>],
+    const batchFact: [string, React.ReactNode] = [tr("Harvest batch"), t.harvest_id && history.state === 'denied'
+      ? <>{t.batch_number ?? tr("Batch #{0}", t.harvest_id)}</>
+      : t.harvest_id
+      ? <Link to={`/harvest/${t.harvest_id}`} className="text-green-800 hover:underline">{t.batch_number ?? tr("Batch #{0}", t.harvest_id)}</Link>
+      : muted(tr("Unlinked (external cargo)"))]
+    const actual = t.actual_quantity_kg
+    const planned = t.cargo_weight_kg
+    const facts: [string, React.ReactNode][] = pickup ? [
+      batchFact,
+      [tr("Buyer"), <>{t.buyer_name || '—'}{t.buyer_contact && <span className="block text-xs font-normal text-gray-500">{t.buyer_contact}</span>}</>],
+      [tr("Planned quantity"), planned != null ? fmtKg(planned) : muted(tr("Not recorded"))],
+      [tr("Actual collected"), actual != null
+        ? <>{fmtKg(actual)}{planned != null && Math.round(actual * 100) !== Math.round(planned * 100) && (
+            <span className="block text-xs font-normal text-gray-500">
+              {actual < planned
+                ? tr("{0} not collected, released to the batch", fmtKg(Math.round((planned - actual) * 100) / 100))
+                : tr("{0} more than planned", fmtKg(Math.round((actual - planned) * 100) / 100))}
+            </span>)}</>
+        : muted(tr("Not collected yet"))],
+      [tr("Planned collection date"), fmtDate(t.scheduled_date)],
+      [tr("Collection point"), t.destination],
+      [tr("Buyer's vehicle"), t.vehicle_number || muted(tr("Not recorded"))],
+      [tr("Farm staff"), staff ?? muted(tr("Not assigned"))],
+    ] : [
+      batchFact,
+      [tr("Destination"), t.destination],
       [tr("Driver"), <>{t.driver_name || '—'}<span className="block text-xs font-normal text-gray-500">{t.driver_id ? tr("Assigned worker account") : tr("External driver")}</span></>],
       [tr("Vehicle number"), t.vehicle_number || '—'],
-      [tr("Cargo weight"), t.cargo_weight_kg != null ? fmtKg(t.cargo_weight_kg) : <span className="text-gray-500">{tr("Not recorded")}</span>],
+      [tr("Cargo weight"), planned != null ? fmtKg(planned) : muted(tr("Not recorded"))],
       [tr("Scheduled date"), fmtDate(t.scheduled_date)],
-      [tr("Actual delivery"), t.actual_delivery ? fmtDate(t.actual_delivery) : <span className="text-gray-500">{tr("Not delivered yet")}</span>],
-      [tr("Created"), fmtTime(t.created_at)],
-      [tr("Last updated"), t.updated_at ? fmtTime(t.updated_at) : '—'],
+      [tr("Actual delivery"), t.actual_delivery ? fmtDate(t.actual_delivery) : muted(tr("Not delivered yet"))],
     ]
+    facts.push([tr("Created"), fmtTime(t.created_at)], [tr("Last updated"), t.updated_at ? fmtTime(t.updated_at) : '—'])
 
     body = (
       <div className="space-y-5">
@@ -216,19 +254,20 @@ export default function TransportDetails() {
             <div className="min-w-0">
               <p className="text-xs font-medium text-gray-500 tabular-nums">{tr("Transport #")}{t.id}</p>
               <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                <h1 className="text-2xl font-bold text-gray-900 break-words mr-1">{t.destination}</h1>
+                <h1 className="text-2xl font-bold text-gray-900 break-words mr-1">{counterparty(t)}</h1>
+                <ArrangementBadge type={t.arrangement_type} />
                 <TransportStatusBadge status={t.status} />
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {next && (
-                <button onClick={() => setPending({ kind: 'status', action: next })}
+                <button onClick={() => start(next)}
                   className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium ${next.pill}`}>
                   <next.icon size={15} strokeWidth={1.75} /> {next.confirmLabel}
                 </button>
               )}
               {side.map((a) => (
-                <button key={a.to} onClick={() => setPending({ kind: 'status', action: a })}
+                <button key={a.to} onClick={() => start(a)}
                   className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium ${a.pill}`}>
                   <a.icon size={15} strokeWidth={1.75} /> {a.label}
                 </button>
@@ -240,7 +279,7 @@ export default function TransportDetails() {
                     <Pencil size={15} strokeWidth={1.75} /> {tr("Edit")}
                   </button>
                   <button onClick={() => setPending({ kind: 'delete' })} disabled={locked}
-                    title={locked ? tr("Delivered transports stay in their batch's history and cannot be deleted") : tr("Delete transport")}
+                    title={locked ? tr("Completed collections and deliveries stay in their batch's history and cannot be deleted") : tr("Delete transport")}
                     aria-label={tr("Delete transport")}
                     className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-500 hover:bg-red-50 hover:text-red-600 hover:border-red-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white disabled:hover:text-gray-500 disabled:hover:border-gray-200">
                     <Trash2 size={15} strokeWidth={1.75} />
@@ -255,7 +294,7 @@ export default function TransportDetails() {
           </div>
 
           <div className="mt-5 pt-5 border-t border-gray-100">
-            <DeliveryStepper t={t} dispatchedAt={dispatchedAt} />
+            <DeliveryStepper t={t} dispatchedAt={dispatchedAt} readyAt={readyAt} />
           </div>
         </section>
 
@@ -268,7 +307,7 @@ export default function TransportDetails() {
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
           {/* Facts */}
           <section className="lg:col-span-3 bg-white rounded-xl border border-gray-200 shadow-sm px-5 py-4">
-            <h2 className="text-sm font-semibold text-gray-900 mb-4">{tr("Delivery details")}</h2>
+            <h2 className="text-sm font-semibold text-gray-900 mb-4">{pickup ? tr("Collection details") : tr("Delivery details")}</h2>
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
               {facts.map(([name, value]) => (
                 <div key={name} className="min-w-0">
@@ -277,6 +316,16 @@ export default function TransportDetails() {
                 </div>
               ))}
             </dl>
+            {t.completed_at && (
+              <div className="mt-5 pt-4 border-t border-gray-100">
+                <p className="text-xs text-gray-500">{tr("Confirmation")}</p>
+                <p className="mt-1 text-sm text-gray-800">
+                  {pickup ? tr("Collection confirmed") : tr("Delivery confirmed")}{' '}
+                  {t.confirmed_by_name ? tr("by {0}", t.confirmed_by_name) : ''} · {fmtTime(t.completed_at)}
+                </p>
+                {t.confirmation_notes && <p className="mt-1 text-sm text-gray-700 whitespace-pre-wrap break-words">{t.confirmation_notes}</p>}
+              </div>
+            )}
             <div className="mt-5 pt-4 border-t border-gray-100">
               <p className="text-xs text-gray-500">{tr("Notes")}</p>
               {t.notes
@@ -291,7 +340,7 @@ export default function TransportDetails() {
             {history.state === 'unlinked' ? (
               <p className="flex gap-2 text-sm text-gray-600">
                 <Info size={15} className="shrink-0 mt-0.5 text-gray-400" />
-                {tr("History is recorded on harvest batches. This delivery is not linked to one, so only its current status and dates are shown.")}
+                {tr("History is recorded on harvest batches. This arrangement is not linked to one, so only its current status and dates are shown.")}
               </p>
             ) : history.state === 'loading' ? (
               <p className="text-sm text-gray-500">{tr("Loading history…")}</p>
@@ -305,7 +354,7 @@ export default function TransportDetails() {
             ) : history.items.length === 0 ? (
               <p className="flex gap-2 text-sm text-gray-600">
                 <History size={15} className="shrink-0 mt-0.5 text-gray-400" />
-                {tr("No events are recorded for this delivery on")} {t.batch_number ?? tr("its batch")}.
+                {tr("No events are recorded for this arrangement on")} {t.batch_number ?? tr("its batch")}.
               </p>
             ) : (
               <ol className="relative space-y-4">
@@ -332,7 +381,7 @@ export default function TransportDetails() {
             )}
             {history.state === 'ready' && (
               <p className="mt-4 text-xs text-gray-500">
-                {tr("From the event log of")} {t.batch_number ?? tr("the linked batch")}{tr(". Events recorded while this delivery was linked to a different batch appear on that batch.")}
+                {tr("From the event log of")} {t.batch_number ?? tr("the linked batch")}{tr(". Events recorded while this arrangement was linked to a different batch appear on that batch.")}
                 {!history.complete && history.note ? ` ${history.note}` : ''}
               </p>
             )}
@@ -351,6 +400,8 @@ export default function TransportDetails() {
           onConfirm={confirm}
           onClose={() => setPending(null)}
         />
+        <ConfirmCollectionDialog transport={collecting ? t : null} onClose={() => setCollecting(false)}
+          onDone={() => { setCollecting(false); load() }} />
       </div>
     )
   }
@@ -359,7 +410,7 @@ export default function TransportDetails() {
     <Layout>
       <div className={`${isAdmin ? '' : 'p-4 sm:p-6 lg:p-8 '}max-w-5xl`}>
         <button onClick={() => navigate(backPath)} className="flex items-center gap-1.5 text-sm text-gray-600 hover:text-gray-900 mb-3">
-          <ArrowLeft size={15} /> {isAdmin ? tr("Transport Management") : tr("Transport Updates")}
+          <ArrowLeft size={15} /> {isAdmin ? tr("Transport Management") : tr("Collections & Deliveries")}
         </button>
         {body}
       </div>

@@ -11,6 +11,7 @@ import { GRADES, GRADE_HEX } from '../../components/batch/GradeBadge'
 import { AnalyticsOverview, PeriodKpis, SulurAnalytics } from '../../types'
 import { MODULE_META, ModuleHeading, ModuleKey, ModuleScopeSelect, useModuleScope } from '../../components/ui/ModuleScope'
 import SulurAnalyticsPanel from '../../components/sulur/SulurAnalyticsPanel'
+import WasteInsightsPanel from '../../components/waste/WasteInsightsPanel'
 
 
 import { tr, trEnum } from '../../i18n'
@@ -37,7 +38,7 @@ function SummaryCard({ module, unit, rows }: {
 }) {
   const { icon: Icon, label, tile } = MODULE_META[module]
   return (
-    <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5">
+    <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
       <div className="flex items-center gap-2">
         <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${tile}`}>
           <Icon size={15} strokeWidth={1.75} />
@@ -215,7 +216,7 @@ export default function AnalyticsPage() {
         {/* Summary KPIs */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-8">
           {KPI_ROWS.map((kpi) => (
-            <div key={kpi.metric} className="bg-white rounded-xl border border-gray-100 shadow-sm px-3 py-3">
+            <div key={kpi.metric} className="bg-white rounded-2xl border border-gray-100 shadow-sm px-3 py-3">
               <p className="text-[10px] text-gray-400 uppercase tracking-wide leading-tight mb-1">{kpi.metric}</p>
               <p className="text-base font-bold text-gray-900">{kpi.value}</p>
               <p className={`text-xs font-medium mt-0.5 ${kpi.positive ? 'text-green-600' : 'text-red-600'}`}>{kpi.change}</p>
@@ -225,7 +226,7 @@ export default function AnalyticsPage() {
 
         {/* Row 1: Harvest trend + Quality distribution */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-          <div className="lg:col-span-2 bg-white rounded-xl border border-gray-100 shadow-sm p-5">
+          <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
             <SectionHeader title={tr("Harvest Volume Over Time")} sub={tr("Monthly volume in kg and batch count")} />
             <ResponsiveContainer width="100%" height={240}>
               <AreaChart data={HARVEST_TREND} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
@@ -247,7 +248,7 @@ export default function AnalyticsPage() {
             </ResponsiveContainer>
           </div>
 
-          <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5">
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
             <SectionHeader title={tr("Grade Distribution")} sub={tr("Share of graded weight (kg), last 6 months")} />
             {QUALITY_DATA.length === 0 ? (
               <p className="flex items-center justify-center h-[220px] text-sm text-gray-400 text-center">
@@ -283,7 +284,7 @@ export default function AnalyticsPage() {
         </div>
 
         {/* Row: Marketable yield (FR09) */}
-        <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5 mb-6">
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 mb-6">
           <div className="flex flex-col lg:flex-row lg:items-start gap-6">
             <div className="lg:w-64 shrink-0 space-y-4">
               <SectionHeader title={tr("Marketable Yield")} sub={tr("Grade-based batches, last 6 months")} />
@@ -343,7 +344,7 @@ export default function AnalyticsPage() {
 
         {/* Row 2: Waste by type + Transport trend */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-          <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5">
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
             <SectionHeader title={tr("Waste by Type")} sub={tr("Total kg per waste category, last 6 months")} />
             <ResponsiveContainer width="100%" height={220}>
               <BarChart data={WASTE_BY_TYPE} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
@@ -360,8 +361,8 @@ export default function AnalyticsPage() {
             </ResponsiveContainer>
           </div>
 
-          <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5">
-            <SectionHeader title={tr("Transport Performance")} sub={tr("Monthly on-time vs late or overdue deliveries")} />
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
+            <SectionHeader title={tr("Collections & Deliveries")} sub={tr("Monthly buyer collections and farm deliveries: completed vs overdue")} />
             <ResponsiveContainer width="100%" height={220}>
               <BarChart data={TRANSPORT_TREND} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
@@ -369,15 +370,21 @@ export default function AnalyticsPage() {
                 <YAxis tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
                 <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }} />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="delivered" name="On time" fill={CHART_COLORS.primary} radius={[4, 4, 0, 0]} />
-                <Bar dataKey="delayed"   name="Delayed"   fill={CHART_COLORS.danger}  radius={[4, 4, 0, 0]} />
+                {/* One stacked bar per arrangement, so collections are never counted as deliveries */}
+                <Bar dataKey="collected" stackId="pickup" name={tr("Collected")} fill={CHART_COLORS.primary} />
+                <Bar dataKey="collection_overdue" stackId="pickup" name={tr("Collection overdue")} fill={CHART_COLORS.tertiary} radius={[4, 4, 0, 0]} />
+                <Bar dataKey="delivered" stackId="delivery" name={tr("Delivered on time")} fill={CHART_COLORS.secondary} />
+                <Bar dataKey="delayed"   stackId="delivery" name={tr("Delivery late or overdue")} fill={CHART_COLORS.danger} radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
+        {/* Waste causes, handling and estimated value (moved from Waste Management) */}
+        <WasteInsightsPanel />
+
         {/* KPI Table */}
-        <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-gray-100">
             <SectionHeader title={tr("Key Performance Indicators")} sub={tr("Last 30 days, with change against the 30 days before")} />
           </div>
@@ -415,7 +422,7 @@ export default function AnalyticsPage() {
 
         {/* AI Metrics */}
         {aiMetrics && (
-          <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5 mb-6">
+          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 mb-6">
             <SectionHeader title={tr("PineTrack Agent Activity")} sub={tr("How often the agent has been used, across all modules")} />
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div className="bg-purple-50 rounded-xl p-4">

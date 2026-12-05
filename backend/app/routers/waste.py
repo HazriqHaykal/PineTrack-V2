@@ -7,7 +7,10 @@ from sqlalchemy.orm import Session
 from datetime import date
 from app.config import get_db
 from app.middleware.rbac import get_current_user, require_worker
-from app.schemas import WasteCreate, WasteUpdate, WasteResponse, WasteListResponse
+from typing import Optional
+from app.middleware.rbac import require_admin
+from app.schemas import WasteCreate, WasteUpdate, WasteResponse, WasteListResponse, WasteRatesUpdate
+from app.services import waste_rules
 from app.services.waste_service import WasteService
 from app.models import Harvest
 
@@ -57,7 +60,13 @@ def create_waste(
     - **waste_type**: Type of waste (rotten, damaged, overripe, unused_parts, other)
     - **quantity_kg**: Quantity of waste in kilograms
     - **classification**: compostable, recyclable or non-recyclable
-    - **disposal_method**: Optional disposal method
+    - **loss_cause**: Optional cause (rodent_attack, other_pest, physical_damage, overripening,
+      disease_decay, handling_damage, other_unknown)
+    - **handling_method**: Optional actual handling (animal_feed, composting, processing, safe_disposal, other);
+      refused when the safety rules do not allow it for this waste
+    - **loss_stage**: grading (explains rejection already on the batch), post_grading (new loss, recorded
+      as batch spoilage) or operational (no stock effect)
+    - **disposal_method**: Optional free-text disposal method (older records)
     - **waste_date**: Date waste was recorded (defaults to today)
     - **harvest_id**: Optional link to harvest
     - **notes**: Optional notes
@@ -122,6 +131,57 @@ def get_waste_statistics(
     """
     filter_user_id = None if current_user.get("role") == "admin" else current_user.get("user_id")
     return WasteService.get_waste_statistics(db, filter_user_id, start_date, end_date)
+
+
+@router.get("/handling-suggestion", response_model=dict)
+def get_handling_suggestion(
+    waste_type: str = Query(...),
+    loss_cause: Optional[str] = Query(None),
+    classification: str = Query("compostable"),
+    notes: Optional[str] = Query(None, max_length=1000),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Instant, rule-based handling suggestion for the waste form (no AI call), with
+    the handling methods the safety rules do not allow for this waste and why.
+    """
+    if waste_type not in waste_rules.WASTE_TYPES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unknown waste type")
+    if loss_cause is not None and loss_cause not in waste_rules.LOSS_CAUSES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unknown cause of loss")
+    advice = waste_rules.rule_advice(waste_type, loss_cause, classification, notes)
+    method = waste_rules.ROUTE_METHOD[advice["route"]]
+    return {
+        **advice,
+        "method": method,
+        "method_label": waste_rules.HANDLING_METHODS.get(method) if method else None,
+        "route_label": waste_rules.ROUTE_LABELS[advice["route"]],
+        "restricted": waste_rules.restrictions(waste_type, loss_cause, classification, notes),
+        "source": "rules",
+    }
+
+
+@router.get("/rates", response_model=dict)
+def get_recovery_rates(
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """The farm's planning rates per handling method in RM/kg (admin only). Null = not configured."""
+    return {"rates": waste_rules.load_rates(db), "labels": waste_rules.HANDLING_METHODS}
+
+
+@router.put("/rates", response_model=dict)
+def update_recovery_rates(
+    data: WasteRatesUpdate,
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """
+    Save planning rates (admin only). These are assumptions for estimates, not
+    market prices, and never count as earned income.
+    """
+    waste_rules.save_rates(db, {m: r.model_dump() for m, r in data.rates.items()})
+    return {"rates": waste_rules.load_rates(db), "labels": waste_rules.HANDLING_METHODS}
 
 
 @router.get("/{waste_id}", response_model=WasteResponse)

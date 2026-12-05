@@ -95,7 +95,7 @@ def predict_waste_classification(
     """
     Get AI recommendation for waste classification
 
-    - **quality_grade**: Quality grade (A, B, C, D)
+    - **quality_grade**: Quality grade (AA, A, B, C, D)
     - **damage_level**: Damage level (0-10, optional)
     - **age_days**: Age in days (optional)
 
@@ -162,7 +162,7 @@ def get_waste_analyses(
     analyses = WasteAnalysisService.latest(db, _visible_waste(db, current_user))
     return {
         "items": list(analyses.values()),
-        "rates": WasteAnalysisService.rates(),
+        "rates": WasteAnalysisService.rates(db),
         "agent_available": GeminiService.is_configured(),
     }
 

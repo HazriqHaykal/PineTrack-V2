@@ -92,8 +92,12 @@ def test_target_profit_plan():
 
 def test_target_quantities_round_up_and_still_meet_target():
     r = PlannerService.calculate(target(target_profit=1000, fixed_cost=0, selling_price_per_kg=3, variable_cost_per_kg=0))
-    assert r["marketable_kg"] == 333.34  # 333.333... rounded up
-    assert r["profit"] == 1000.0
+    # 1,000 / (0.8 x 3) = 416.666... kg, rounded up to 417 kg; every figure then uses 417 kg
+    assert r["required_harvest_exact_kg"] == 416.67
+    assert r["harvest_kg"] == 417.0
+    assert r["marketable_kg"] == 333.6
+    assert r["revenue"] == 1000.8
+    assert r["profit"] == 1000.8 >= 1000
 
 
 def test_zero_target_gives_break_even():
@@ -158,8 +162,8 @@ def test_api_calculates_for_admin(client, users):
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["harvest_kg"] == 7500.0
-    assert body["calculation_version"] == "fr12-v1"
-    assert body["steps"][0]["working"].startswith("(RM 10,000.00 + RM 2,000.00)")
+    assert body["calculation_version"] == "fr12-v2"
+    assert body["steps"][1]["working"].startswith("(RM 10,000.00 + RM 2,000.00)")
     assert "not a guaranteed" in body["disclaimer"]
 
 
@@ -207,8 +211,8 @@ def test_scenario_comparison(client, users):
     assert res.status_code == 200, res.text
     items = res.json()["items"]
     assert [i["label"] for i in items] == ["Conservative", "Expected", "Optimistic"]
-    # (10,000 + 2,000) / 1.50 = 8,000 marketable; / 0.75 = 10,666.67 kg (rounded up)
-    assert items[0]["result"]["harvest_kg"] == 10666.67
+    # (10,000 + 2,000) / (0.75 x 1.50) = 10,666.67 kg, rounded up to whole kg
+    assert items[0]["result"]["harvest_kg"] == 10667.0
     assert items[1]["result"]["harvest_kg"] == 7500.0
     assert items[2]["result"] is None and "must be higher" in items[2]["error"]
 
@@ -256,7 +260,7 @@ def test_historical_yield_is_weighted_and_excludes_legacy(client, users, db_sess
     historic = client.post("/api/planner/calculate", headers=auth(admin),
                            json=target(marketable_yield_percent=res["marketable_yield_percent"])).json()
     assert manual["harvest_kg"] == 10000.0
-    assert historic["harvest_kg"] == 6857.15  # 6,000 / 0.875 = 6,857.142..., rounded up
+    assert historic["harvest_kg"] == 6858.0  # 6,000 / 0.875 = 6,857.142..., rounded up to whole kg
 
 
 def test_planner_writes_nothing(client, users, db_session):
@@ -284,12 +288,12 @@ def test_what_if_target_keeps_target_and_varies_harvest(client, users):
     c = by["Conservative"]
     assert c["inputs"] == {"selling_price_per_kg": 3.15, "variable_cost_per_kg": 1.65, "fixed_cost": 2200.0,
                            "marketable_yield_percent": 75.0, "productivity_kg_per_ha": 36000.0}
-    # (10,000 + 2,200) / 1.50 = 8,133.33 marketable; / 0.75 = 10,844.45 kg
-    assert c["result"]["harvest_kg"] == 10844.45
-    assert c["result"]["profit"] == 10000.0  # same target in every scenario
+    # (10,000 + 2,200) / (0.75 x 1.50) = 10,844.44 kg, rounded up to 10,845 kg
+    assert c["result"]["harvest_kg"] == 10845.0
+    assert 10000.0 <= c["result"]["profit"] < 10002  # same target in every scenario, met after rounding up
 
     o = by["Optimistic"]["result"]
-    assert o["profit"] == 10000.0
+    assert 10000.0 <= o["profit"] < 10002
     assert o["harvest_kg"] < 7500.0 < c["result"]["harvest_kg"]
     assert by["Optimistic"]["inputs"]["marketable_yield_percent"] == 85.0
 

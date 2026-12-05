@@ -4,11 +4,12 @@ Aggregates harvest, transport, waste and schedule data for the dashboards
 """
 
 from sqlalchemy.orm import Session
-from sqlalchemy import desc
+from sqlalchemy import desc, or_
 from datetime import date, timedelta
 from app.models import Harvest, Transport, Waste, Schedule, User, QualityTarget, AILog
 from typing import Dict, List, Optional
 from app.services.yield_calc import farm_yield
+from app.services.schedule_service import ScheduleService
 
 
 def _month_keys(months: int, today: date) -> List[date]:
@@ -70,26 +71,52 @@ class AnalyticsService:
         max_spoilage = target.max_spoilage_rate if target else 5.0
         max_rejection = target.max_rejection_rate if target else 5.0
 
+        # Farm deliveries (and unclassified history) and buyer pickups are alerted separately
+        is_pickup = Transport.arrangement_type == "buyer_pickup"
+        not_pickup = or_(Transport.arrangement_type.is_(None), Transport.arrangement_type != "buyer_pickup")
         overdue_transports = db.query(Transport).filter(
+            not_pickup,
             Transport.status.in_(["pending", "in_transit"]),
             Transport.scheduled_date < today,
         ).count()
         if overdue_transports:
             alerts.append({
                 "level": "warning",
-                "msg": f"{overdue_transports} delivery(ies) are past their scheduled date and not delivered",
-                "link": "/transport",
+                "msg": f"{overdue_transports} farm delivery(ies) are past their scheduled date and not delivered",
+                "link": "/transport?type=farm_delivery",
             })
 
-        overdue_tasks = db.query(Schedule).filter(
-            Schedule.status.in_(["pending", "in_progress"]),
-            Schedule.assigned_date < today,
+        overdue_collections = db.query(Transport).filter(
+            is_pickup,
+            Transport.status.in_(["pending", "ready"]),
+            Transport.scheduled_date < today,
         ).count()
-        if overdue_tasks:
+        if overdue_collections:
             alerts.append({
                 "level": "warning",
-                "msg": f"{overdue_tasks} scheduled task(s) are overdue",
-                "link": "/schedule",
+                "msg": f"{overdue_collections} buyer collection(s) are past their scheduled date and not collected",
+                "link": "/transport?type=buyer_pickup",
+            })
+
+        # Post-harvest tasks, with the same overdue rule as the Scheduling page (farm timezone)
+        task_counts = ScheduleService.alert_counts(db)
+        if task_counts["overdue"]:
+            alerts.append({
+                "level": "warning",
+                "msg": f"{task_counts['overdue']} post-harvest task(s) are overdue",
+                "link": "/schedule?show=overdue",
+            })
+        if task_counts["needs_reassignment"]:
+            alerts.append({
+                "level": "warning",
+                "msg": f"{task_counts['needs_reassignment']} open task(s) are assigned to deactivated accounts and need reassignment",
+                "link": "/schedule?show=reassign",
+            })
+        if task_counts["high_priority_pending"]:
+            alerts.append({
+                "level": "info",
+                "msg": f"{task_counts['high_priority_pending']} high-priority task(s) due by today have not been started",
+                "link": "/schedule?show=high",
             })
 
         since = today - timedelta(days=30)
@@ -110,12 +137,44 @@ class AnalyticsService:
                 "link": "/harvest",
             })
 
+        # Waste: repeated pest damage, and recent records nobody has decided how to handle
+        recent_waste = db.query(Waste).filter(Waste.waste_date >= since).all()
+        pest = [w for w in recent_waste if w.loss_cause in ("rodent_attack", "other_pest")]
+        if len(pest) >= 2:
+            alerts.append({
+                "level": "warning",
+                "msg": f"Pest or rodent damage was recorded {len(pest)} times in the last 30 days "
+                       f"({sum(w.quantity_kg for w in pest):g} kg)",
+                "link": "/waste?cause=pest",
+            })
+        unhandled = [w for w in recent_waste if not w.handling_method and not w.disposal_method]
+        if unhandled:
+            alerts.append({
+                "level": "info",
+                "msg": f"{len(unhandled)} waste record(s) from the last 30 days have no handling method recorded",
+                "link": "/waste?handling=not_recorded",
+            })
+
         pending_grading = sum(1 for h in harvests if h.harvest_status == "pending")
         if pending_grading:
             alerts.append({
                 "level": "info",
                 "msg": f"{pending_grading} harvest batch(es) are waiting to be graded",
                 "link": "/harvest",
+            })
+
+        # Due today, or marked Ready, and not yet confirmed by a farm user
+        unconfirmed = db.query(Transport).filter(
+            is_pickup,
+            Transport.status.in_(["pending", "ready"]),
+            Transport.scheduled_date >= today,
+            or_(Transport.scheduled_date == today, Transport.status == "ready"),
+        ).count()
+        if unconfirmed:
+            alerts.append({
+                "level": "info",
+                "msg": f"{unconfirmed} buyer collection(s) due today or ready are not yet confirmed",
+                "link": "/transport?type=buyer_pickup",
             })
 
         in_transit = db.query(Transport).filter(Transport.status == "in_transit").count()
@@ -129,7 +188,7 @@ class AnalyticsService:
         if not any(a["level"] == "warning" for a in alerts):
             alerts.append({
                 "level": "success",
-                "msg": "No overdue deliveries or tasks, and losses are within target",
+                "msg": "No overdue collections, deliveries or tasks, and losses are within target",
                 "link": None,
             })
 
@@ -173,10 +232,18 @@ class AnalyticsService:
             grade = h.quality_grade or "ungraded"
             grades[grade] = grades.get(grade, 0) + 1
 
-        transport_by_month = {m: {"delivered": 0, "delayed": 0} for m in month_starts}
+        # delivered/delayed: farm deliveries; collected/missed: buyer pickups (never mixed)
+        transport_by_month = {m: {"delivered": 0, "delayed": 0, "collected": 0, "collection_overdue": 0}
+                              for m in month_starts}
         for t in transports:
             bucket = transport_by_month.get(t.scheduled_date.replace(day=1))
             if bucket is None or t.status == "cancelled":
+                continue
+            if t.arrangement_type == "buyer_pickup":
+                if t.status == "collected":
+                    bucket["collected"] += 1
+                elif t.scheduled_date < today:
+                    bucket["collection_overdue"] += 1
                 continue
             if t.status == "delivered" and t.actual_delivery:
                 if t.actual_delivery > t.scheduled_date:
@@ -287,7 +354,13 @@ class AnalyticsService:
 
         harvests = db.query(Harvest).filter(Harvest.user_id == user.id).all()
         waste = db.query(Waste).filter(Waste.user_id == user.id).all()
-        deliveries = db.query(Transport).filter(Transport.driver_id == user.id).all()
+        deliveries = db.query(Transport).filter(
+            Transport.driver_id == user.id,
+            or_(Transport.arrangement_type.is_(None), Transport.arrangement_type != "buyer_pickup"),
+        ).all()
+        collections_confirmed = db.query(Transport).filter(
+            Transport.confirmed_by_id == user.id, Transport.status == "collected",
+        ).count()
         tasks = db.query(Schedule).filter(Schedule.worker_id == user.id).all()
 
         delivered = [t for t in deliveries if t.status == "delivered" and t.actual_delivery]
@@ -302,6 +375,7 @@ class AnalyticsService:
             "transport_count": len(deliveries),
             "deliveries_completed": len(delivered),
             "deliveries_on_time": sum(1 for t in delivered if t.actual_delivery <= t.scheduled_date),
+            "collections_confirmed": collections_confirmed,
             "tasks_total": len(tasks),
             "tasks_completed": sum(1 for t in tasks if t.status == "completed"),
         }
