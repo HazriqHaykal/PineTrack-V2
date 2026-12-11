@@ -403,8 +403,8 @@ export default function TransportPage() {
         </div>
 
         {/* Filters */}
-        <div className="flex flex-col lg:flex-row lg:items-center gap-3 mb-5">
-          <div className="relative flex-1 lg:max-w-sm">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center gap-3 mb-5">
+          <div className="relative flex-1 lg:min-w-[18rem] lg:max-w-sm">
             <Search size={17} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
@@ -434,7 +434,7 @@ export default function TransportPage() {
               )
             })}
           </div>
-          <div role="group" aria-label={tr("Filter by status")} className="flex gap-1 overflow-x-auto rounded-lg border border-gray-200 bg-white p-1">
+          <div role="group" aria-label={tr("Filter by status")} className="flex max-w-full gap-1 overflow-x-auto rounded-lg border border-gray-200 bg-white p-1">
             {(['all', ...statusChoices] as StatusFilter[]).map((s) => {
               const active = statusFilter === s
               return (
