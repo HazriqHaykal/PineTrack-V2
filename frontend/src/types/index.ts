@@ -94,6 +94,8 @@ export interface Harvest {
   pending_classification_kg: number | null
   grading_yield_percent: number | null
   grading_policy_version: number | null
+  /** Graded fruit by fruit: grade totals come from the fruit records and manual kg entry is closed */
+  per_fruit_grading?: boolean
   notes?: string
   worker_id: number
   created_at: string
@@ -836,4 +838,77 @@ export interface HistoricalYield {
   grade_kg: Record<PlannerGrade, number>
   pending_kg: number
   grade_mix_rules: string
+}
+
+// ── Per-fruit (semi-automatic) grading ──────────────────────────────────────
+export type FinalGrade = GradeLetter | 'rejected'
+export type FruitDefect = 'rodent_bite' | 'insect_bite' | 'rot' | 'mould' | 'soft_bruise' | 'cracks'
+
+/** null = not set; min_weight_kg 0 = any weight. Look and shape are level indexes (0 best). */
+export interface FruitGradeRule {
+  min_weight_kg: number | null
+  max_sunburn_percent: number | null
+  max_look: number | null
+  max_shape: number | null
+}
+
+export interface FruitGradingRules {
+  grades: Record<GradeLetter, FruitGradeRule>
+  confirmed: boolean
+  /** "Proposed values - not yet confirmed by the farm" until confirmed */
+  note: string | null
+  complete: boolean
+  missing: string[]
+  updated_at: string | null
+  updated_by: string | null
+}
+
+export interface FruitMeasurements {
+  weight_kg: number
+  sunburn_percent: number
+  look_level: number
+  shape_level: number
+  defects: FruitDefect[]
+}
+
+export type FruitFailure = { check: 'weight' | 'sunburn' | 'look' | 'shape'; limit: number }
+
+export interface FruitSuggestion {
+  grade: FinalGrade | null
+  /** English sentence; the screen builds its translated text from `why` */
+  reason: string
+  why:
+    | { kind: 'rules_incomplete' | 'no_fit' }
+    | { kind: 'defects'; defects: FruitDefect[] }
+    | { kind: 'sunburn'; limit: number }
+    | { kind: 'passes'; grade: GradeLetter }
+    | { kind: 'lowered'; grade: GradeLetter; failures: FruitFailure[] }
+}
+
+export interface FruitRecord extends FruitMeasurements {
+  id: number
+  fruit_no: number
+  suggested_grade: FinalGrade | null
+  final_grade: FinalGrade
+  changed: boolean
+  created_at: string
+}
+
+export interface FruitGradingState {
+  batch_id: number
+  batch_number: string
+  field_name: string
+  harvest_date: string
+  worker_name: string | null
+  status: 'not_started' | 'open' | 'finished'
+  start_blocker: string | null
+  /** No typed total: the harvested weight is the sum of the batch's fruit */
+  weight_from_fruit: boolean
+  harvested_kg: number
+  graded_kg: number
+  remaining_kg: number
+  next_fruit_no: number
+  totals: { grade: FinalGrade; count: number; kg: number }[]
+  fruit: FruitRecord[]
+  finished_at: string | null
 }

@@ -35,6 +35,13 @@ import {
   BatchEventList,
   BatchSummary,
   GradeQuantities,
+  GradeLetter,
+  FinalGrade,
+  FruitGradeRule,
+  FruitGradingRules,
+  FruitGradingState,
+  FruitMeasurements,
+  FruitSuggestion,
   MarketabilityPolicy,
   HistoricalYield,
   PlannerInput,
@@ -421,6 +428,57 @@ class APIClient {
 
   async getAnalyticsOverview(months = 6): Promise<AnalyticsOverview> {
     const res = await this.client.get('/analytics/overview', { params: { months } })
+    return res.data
+  }
+
+  // ── Per-fruit grading ─────────────────────────────────────────────────
+  async getFruitGradingRules(): Promise<FruitGradingRules> {
+    const res = await this.client.get('/fruit-grading/rules')
+    return res.data
+  }
+
+  async updateFruitGradingRules(data: { grades: Record<GradeLetter, FruitGradeRule>; confirmed: boolean }): Promise<FruitGradingRules> {
+    const res = await this.client.put('/fruit-grading/rules', data)
+    return res.data
+  }
+
+  async suggestFruitGrade(data: FruitMeasurements): Promise<FruitSuggestion> {
+    const res = await this.client.post('/fruit-grading/suggest', data)
+    return res.data
+  }
+
+  async getFruitGrading(batchId: number): Promise<FruitGradingState> {
+    const res = await this.client.get(`/fruit-grading/batches/${batchId}`)
+    return res.data
+  }
+
+  async addFruit(batchId: number, data: FruitMeasurements & { final_grade: FinalGrade }): Promise<FruitGradingState> {
+    const res = await this.client.post(`/fruit-grading/batches/${batchId}/fruit`, data)
+    return res.data
+  }
+
+  /** Start a batch on the grading screen with its first fruit; no total weight is typed */
+  async createFruitBatch(data: {
+    field_name: string; harvest_date: string; maturity_index?: string | null; hormone_application_date?: string | null
+    brix?: number | null; notes?: string; first_fruit: FruitMeasurements & { final_grade: FinalGrade }
+  }): Promise<FruitGradingState> {
+    const res = await this.client.post('/fruit-grading/batches', data)
+    return res.data
+  }
+
+  /** status "deleted": the batch's only fruit was undone, so the new batch was removed */
+  async undoFruit(batchId: number, fruitId: number): Promise<FruitGradingState | { status: 'deleted' }> {
+    const res = await this.client.post(`/fruit-grading/batches/${batchId}/fruit/${fruitId}/undo`)
+    return res.data
+  }
+
+  async finishFruitGrading(batchId: number): Promise<FruitGradingState> {
+    const res = await this.client.post(`/fruit-grading/batches/${batchId}/finish`)
+    return res.data
+  }
+
+  async reopenFruitGrading(batchId: number): Promise<FruitGradingState> {
+    const res = await this.client.post(`/fruit-grading/batches/${batchId}/reopen`)
     return res.data
   }
 

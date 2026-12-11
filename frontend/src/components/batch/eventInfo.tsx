@@ -29,6 +29,9 @@ export const EVENT_INFO: Record<string, { title: string; icon: React.ElementType
   waste_updated:            { title: tr("Waste Record Updated"),       icon: Recycle,        tone: 'bg-lime-100 text-lime-700' },
   waste_unlinked:           { title: tr("Waste Unlinked"),             icon: Unlink,         tone: 'bg-gray-100 text-gray-600' },
   waste_removed:            { title: tr("Waste Record Removed"),       icon: Trash2,         tone: 'bg-red-100 text-red-700' },
+  fruit_grading_started:    { title: tr("Per-fruit Grading Started"),  icon: Scale,          tone: 'bg-green-100 text-green-700' },
+  fruit_grading_finished:   { title: tr("Per-fruit Grading Finished"), icon: Scale,          tone: 'bg-green-100 text-green-700' },
+  fruit_grading_reopened:   { title: tr("Per-fruit Grading Reopened"), icon: RefreshCw,      tone: 'bg-gray-100 text-gray-600' },
 }
 
 export const eventInfo = (type: string) =>

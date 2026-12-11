@@ -10,7 +10,7 @@ import WorkerLayout from '../../components/layout/WorkerLayout';
 import { Dialog, btnPrimary, btnSecondary } from '../../components/ui/Dialog';
 import AppSelect from '../../components/ui/AppSelect';
 import {
-  ICON_STROKE, Segmented, StatTile, WorkerPage, cardCls, inputCls, labelCls, primaryBtn, secondaryBtn,
+  ICON_STROKE, PillTabs, StatTile, WorkerScreen, inputCls, labelCls, onGreenBtn, pillPrimary, pillSecondary, roundCard,
 } from '../../components/worker/ui';
 import { authService } from '../../services/auth';
 import { useCreateFromQuery } from '../../hooks/useCreateFromQuery';
@@ -486,10 +486,10 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
         { id: 'planner',   icon: Calculator,     label: tr("Profit Calculator") },
       ];
 
-  // Shared PineTrack styles: admin uses the Dialog button styles, worker the worker/ui ones
-  const card    = isWorker ? cardCls : 'bg-white rounded-2xl border border-gray-100 shadow-sm';
-  const btnMain = isWorker ? primaryBtn : `inline-flex items-center justify-center gap-2 ${btnPrimary}`;
-  const btnAlt  = isWorker ? secondaryBtn : `inline-flex items-center justify-center gap-2 ${btnSecondary}`;
+  // Shared PineTrack styles: admin uses the Dialog button styles, worker the rounded worker/ui ones
+  const card    = isWorker ? roundCard : 'bg-white rounded-2xl border border-gray-100 shadow-sm';
+  const btnMain = isWorker ? `${pillPrimary} text-sm` : `inline-flex items-center justify-center gap-2 ${btnPrimary}`;
+  const btnAlt  = isWorker ? pillSecondary : `inline-flex items-center justify-center gap-2 ${btnSecondary}`;
   const curingCount = batches.length - readyBatchesCount;
   const visibleMovements = movements.filter(m => !isWorker || m.movement_type !== 'sell');
 
@@ -500,7 +500,8 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
   };
 
   const addButton = (
-    <button type="button" onClick={() => setShowAddModal(true)} className={btnMain}>
+    <button type="button" onClick={() => setShowAddModal(true)}
+      className={isWorker ? onGreenBtn : btnMain}>
       <Plus size={16} strokeWidth={2} />
       <span>{isWorker ? tr("Log Harvested Sulur") : tr("Add Sulur Batch")}</span>
     </button>
@@ -509,10 +510,8 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
   // Admin switches sections from the sidebar (Sulur Inventory group), so only the
   // worker page, whose nav has a single Sulur link, keeps an in-page switcher
   const tabs = isWorker ? (
-    <div className="overflow-x-auto">
-      <Segmented<SimpleTabKey> label={tr("Sulur Inventory")} value={activeTab} onChange={switchTab}
-        options={TABS_LIST.map(t => ({ value: t.id, label: <span className="whitespace-nowrap">{t.label}</span> }))} />
-    </div>
+    <PillTabs<SimpleTabKey> label={tr("Sulur Inventory")} value={activeTab} onChange={switchTab}
+      options={TABS_LIST.map(t => ({ value: t.id, label: t.label }))} />
   ) : null;
   const activeLabel = TABS_LIST.find(t => t.id === activeTab)?.label ?? tr("Sulur Inventory");
 
@@ -984,13 +983,13 @@ export const SulurManagementContent: React.FC<{ isWorker: boolean }> = ({ isWork
 
   if (isWorker) {
     return (
-      <WorkerPage
+      <WorkerScreen
         title={tr("Sulur Inventory")}
-        subtitle={tr("Quickly log newly harvested sulur, update fungicide/curing status, or check seed & fertilizer quantities for your plot.")}
+        subtitle={tr("Nursery stock and planting")}
         actions={addButton}
       >
         {body}
-      </WorkerPage>
+      </WorkerScreen>
     );
   }
   return (

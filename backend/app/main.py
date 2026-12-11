@@ -10,7 +10,7 @@ from sqlalchemy import text
 from app.config import Base, engine, is_sqlite, settings
 from app import models  # noqa: F401 - registers the tables on Base.metadata
 from app.schema_upgrade import upgrade_schema
-from app.routers import auth, harvest, transport, waste, schedule, ai, reports, users, analytics, planner, sulur
+from app.routers import auth, harvest, transport, waste, schedule, ai, reports, users, analytics, planner, sulur, fruit_grading
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -62,6 +62,7 @@ app.add_middleware(
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
 app.include_router(users.router, prefix="/api/users", tags=["users"])
 app.include_router(harvest.router, prefix="/api/harvest", tags=["harvest"])
+app.include_router(fruit_grading.router, prefix="/api/fruit-grading", tags=["fruit-grading"])
 app.include_router(transport.router, prefix="/api/transport", tags=["transport"])
 app.include_router(waste.router, prefix="/api/waste", tags=["waste"])
 app.include_router(schedule.router, prefix="/api/schedule", tags=["schedule"])

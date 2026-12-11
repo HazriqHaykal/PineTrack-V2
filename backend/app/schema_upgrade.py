@@ -123,6 +123,15 @@ def _add_transport_columns(conn: Connection) -> None:
             logger.info("Schema upgrade: %s existing transport record(s) classified as farm_delivery", moved)
 
 
+def _add_fruit_session_columns(conn: Connection, dialect: str) -> None:
+    """Per-fruit grading: columns added after fruit_grading_sessions was first created"""
+    existing = {c["name"] for c in inspect(conn).get_columns("fruit_grading_sessions")}
+    if "weight_from_fruit" not in existing:
+        default = "FALSE" if dialect == "postgresql" else "0"
+        conn.execute(text(f"ALTER TABLE fruit_grading_sessions ADD COLUMN weight_from_fruit BOOLEAN NOT NULL DEFAULT {default}"))
+        logger.info("Schema upgrade: added fruit_grading_sessions.weight_from_fruit")
+
+
 def _add_harvest_columns(conn: Connection) -> None:
     existing = {c["name"] for c in inspect(conn).get_columns("harvest")}
     for name, ddl in HARVEST_COLUMNS:
@@ -183,6 +192,8 @@ def upgrade_schema(engine: Engine) -> None:
             _add_schedule_columns(conn)
         if "waste" in tables:
             _add_waste_columns(conn)
+        if "fruit_grading_sessions" in tables:
+            _add_fruit_session_columns(conn, engine.dialect.name)
         if "harvest_grades" in tables:
             if engine.dialect.name == "postgresql":
                 _allow_grade_aa_postgres(conn)

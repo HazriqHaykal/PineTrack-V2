@@ -64,7 +64,7 @@ def _round_brix(value):
 class HarvestBase(BaseModel):
     field_name: str = Field(..., max_length=100)
     harvest_date: date
-    quantity_kg: float = Field(..., gt=0)
+    quantity_kg: float
     quality_grade: Optional[str] = None
     ripeness_level: Optional[float] = Field(None, ge=0, le=10)  # legacy 0-10 scale
     # Optional quality measurements. maturity_index is the farm's own index value
@@ -90,6 +90,7 @@ class HarvestBase(BaseModel):
 GradeQuantities = Dict[str, Optional[float]]
 
 class HarvestCreate(HarvestBase):
+    quantity_kg: float = Field(..., gt=0)
     grades: Optional[GradeQuantities] = None
     # Damaged / rejected fruit sorted out at harvest; part of quantity_kg
     non_marketable_kg: Optional[float] = Field(None, ge=0)
@@ -99,6 +100,9 @@ class HarvestCreate(HarvestBase):
     log_rejected_as_waste: bool = True
 
 class HarvestUpdate(BaseModel):
+    # Harvested weight. Never changed through this endpoint: a per-fruit batch's
+    # weight is the sum of its graded fruit, so sending a different value is refused.
+    quantity_kg: Optional[float] = Field(None, gt=0)
     grades: Optional[GradeQuantities] = None
     # With grades: the damaged / rejected kg sorted out (grades + this + pending = harvested). Defaults to 0.
     non_marketable_kg: Optional[float] = Field(None, ge=0)
@@ -146,11 +150,50 @@ class HarvestResponse(HarvestBase):
     pending_classification_kg: Optional[float] = None  # not classified yet (grade-based batches)
     grading_yield_percent: Optional[float] = None
     grading_policy_version: Optional[int] = None
+    per_fruit_grading: bool = False  # grade totals come from per-fruit records; manual kg entry closed
     created_at: datetime
     updated_at: datetime
 
     class Config:
         from_attributes = True
+
+# Per-fruit (semi-automatic) grading
+FruitDefect = Literal["rodent_bite", "insect_bite", "rot", "mould", "soft_bruise", "cracks"]
+FinalGrade = Literal["AA", "A", "B", "C", "D", "rejected"]
+
+class FruitMeasurements(BaseModel):
+    weight_kg: float = Field(..., gt=0, le=20)
+    sunburn_percent: float = Field(0, ge=0, le=100)
+    look_level: int = Field(0, ge=0, le=2)   # 0 clean, 1 minor scratches, 2 surface scars
+    shape_level: int = Field(0, ge=0, le=2)  # 0 even, 1 slightly uneven, 2 bent or lopsided
+    defects: List[FruitDefect] = []
+
+class FruitGradeInput(FruitMeasurements):
+    final_grade: FinalGrade
+
+class FruitBatchCreate(BaseModel):
+    """
+    A batch started on the per-fruit grading screen, saved together with its first
+    fruit. No total is typed: the harvested weight is the sum of the graded fruit.
+    """
+    field_name: str = Field(..., min_length=1, max_length=100)
+    harvest_date: date
+    maturity_index: Optional[str] = Field(None, max_length=20)
+    hormone_application_date: Optional[date] = None
+    brix: Optional[float] = Field(None, ge=0, le=40)
+    notes: Optional[str] = None
+    first_fruit: FruitGradeInput
+
+class FruitGradeRule(BaseModel):
+    """null = not set; min_weight_kg 0 = any weight"""
+    min_weight_kg: Optional[float] = Field(None, ge=0, le=20)
+    max_sunburn_percent: Optional[float] = Field(None, ge=0, le=100)
+    max_look: Optional[int] = Field(None, ge=0, le=2)
+    max_shape: Optional[int] = Field(None, ge=0, le=2)
+
+class FruitGradingRulesUpdate(BaseModel):
+    grades: Dict[Literal["AA", "A", "B", "C", "D"], FruitGradeRule]
+    confirmed: bool = False
 
 # Marketability policy (which grades count as marketable)
 class MarketabilityPolicyUpdate(BaseModel):

@@ -7,6 +7,7 @@ import { ms6 } from './ms6'
 import { ms7 } from './ms7'
 import { ms8 } from './ms8'
 import { ms9 } from './ms9'
+import { ms10 } from './ms10'
 
 /** Bahasa Melayu translations, keyed by the English text used in the UI */
-export const ms: Record<string, string> = { ...ms1, ...ms2, ...ms3, ...ms4, ...ms5, ...ms6, ...ms7, ...ms8, ...ms9 }
+export const ms: Record<string, string> = { ...ms1, ...ms2, ...ms3, ...ms4, ...ms5, ...ms6, ...ms7, ...ms8, ...ms9, ...ms10 }

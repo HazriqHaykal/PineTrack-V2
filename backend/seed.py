@@ -16,7 +16,8 @@ Sulur (seed stock) demo data is added only when the Sulur tables are empty.
 
 The demo data is created through the same services the API uses, so every batch has a
 grade breakdown (no legacy single-grade batches), a consistent traceability timeline,
-sorted-out waste records and transport allocations that respect available stock.
+sorted-out waste records and transport allocations that respect available stock. One
+extra batch is graded fruit by fruit and finished, for demonstrating per-fruit grading.
 """
 
 import sys
@@ -24,12 +25,15 @@ from datetime import date, datetime, time, timedelta
 
 from app.config import Base, SessionLocal, engine
 from app.models import (
-    AILog, BatchEvent, Harvest, HarvestGrade, MarketabilityPolicy, QualityTarget,
+    AILog, BatchEvent, FruitGrading, FruitGradingSession, Harvest, HarvestGrade, MarketabilityPolicy, QualityTarget,
     Schedule, SulurBatch, Transport, User, Waste,
 )
 from app.routers.sulur import ensure_sample_sulur_data
-from app.schemas import CollectionConfirm, HarvestCreate, HarvestUpdate, TransportCreate, WasteCreate
+from app.schemas import (
+    CollectionConfirm, FruitBatchCreate, FruitGradeInput, HarvestCreate, HarvestUpdate, TransportCreate, WasteCreate,
+)
 from app.services.auth_service import create_user
+from app.services.fruit_grading_service import FruitGradingService
 from app.services.harvest_service import HarvestService
 from app.services.transport_service import TransportService
 from app.services.waste_service import WasteService
@@ -132,6 +136,26 @@ BATCHES = [
     },
 ]
 
+# A finished per-fruit (semi-automatic) grading batch, graded today so batch numbers stay in
+# harvest order. No total is typed: the harvested kg is the sum of these fruit, rejected included.
+# Grades are checked against the proposed rules in Settings (not yet confirmed by the farm).
+#   (weight kg, sunburn %, look 0-2, shape 0-2, severe defects, final grade chosen by the worker)
+FRUIT_BATCH = {
+    "worker": "hazriq", "field": "Block B-3", "notes": "Sample per-fruit grading batch for demonstration",
+    "fruit": [
+        (2.20, 3, 0, 0, [], "AA"),
+        (2.05, 5, 0, 0, [], "AA"),
+        (1.70, 8, 1, 0, [], "A"),
+        (1.55, 6, 1, 0, [], "B"),   # suggested A; the worker judged it B (suggested and final both kept)
+        (1.60, 12, 0, 0, [], "B"),  # sunburn over 10% keeps it out of A
+        (1.30, 10, 1, 1, [], "B"),
+        (1.00, 20, 2, 1, [], "C"),
+        (0.90, 15, 1, 1, [], "C"),
+        (0.70, 30, 2, 2, [], "D"),
+        (1.80, 0, 0, 0, ["rodent_bite"], "rejected"),  # logged as waste with loss cause Rodent Attack
+    ],
+}
+
 # (worker, days from today, task type, priority, status, details)
 SCHEDULES = [
     ("arif", -5, "sorting_grading", "high", "completed", "Sort and grade Block B-1 harvest"),
@@ -148,7 +172,8 @@ SCHEDULES = [
 ]
 
 # Post-harvest tables, children first so foreign keys never block a delete
-POSTHARVEST_TABLES = [BatchEvent, HarvestGrade, Waste, Schedule, Transport, AILog, Harvest, MarketabilityPolicy]
+POSTHARVEST_TABLES = [BatchEvent, HarvestGrade, FruitGrading, FruitGradingSession, Waste, Schedule, Transport, AILog,
+                      Harvest, MarketabilityPolicy]
 
 
 def _at(day: date, hour: int) -> datetime:
@@ -278,6 +303,23 @@ def seed_postharvest(db, users) -> None:
                 notes=notes,
             ), worker.id))
 
+    # Per-fruit batch: created with its first fruit, graded one by one, then finished, all through
+    # FruitGradingService, so grade totals, the rodent-bite waste record and the timeline are consistent
+    fb = FRUIT_BATCH
+    grader = users[fb["worker"]]
+    fruit_inputs = [FruitGradeInput(weight_kg=w, sunburn_percent=s, look_level=lk, shape_level=sh, defects=d, final_grade=g)
+                    for w, s, lk, sh, d, g in fb["fruit"]]
+    state = step(_at(today, 8), lambda: FruitGradingService.create_batch(db, FruitBatchCreate(
+        field_name=fb["field"], harvest_date=today, notes=fb["notes"], first_fruit=fruit_inputs[0],
+    ), grader.id))
+    fruit_batch_id = state["batch_id"]
+    for f in fruit_inputs[1:]:
+        step(_at(today, 9), lambda: FruitGradingService.add_fruit(db, fruit_batch_id, f, grader.id))
+    step(_at(today, 10), lambda: FruitGradingService.finish(db, fruit_batch_id, grader.id))
+    fruit_batch = db.query(Harvest).filter(Harvest.id == fruit_batch_id).first()
+    fruit_batch.created_at = _at(today, 8)
+    db.commit()
+
     for worker, offset, task_type, priority, status, details in SCHEDULES:
         db.add(Schedule(
             worker_id=users[worker].id,
@@ -290,7 +332,7 @@ def seed_postharvest(db, users) -> None:
     db.commit()
 
     print(
-        f"Seeded {len(BATCHES)} harvest batches, "
+        f"Seeded {len(BATCHES) + 1} harvest batches (1 graded fruit by fruit), "
         f"{db.query(Transport).count()} transports, {db.query(Waste).count()} waste records, "
         f"{db.query(BatchEvent).count()} timeline events and {len(SCHEDULES)} tasks."
     )

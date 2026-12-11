@@ -6,6 +6,8 @@ import { authService } from './services/auth'
 import LoginPage    from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
 import BatchDetails from './pages/BatchDetails'
+import GradeFruit from './pages/GradeFruit'
+import AdminNewHarvest from './pages/admin/NewHarvest'
 import TransportDetails from './pages/TransportDetails'
 
 // Admin pages
@@ -26,7 +28,6 @@ import WorkerDashboard  from './pages/worker/WorkerDashboard'
 import HarvestEntry     from './pages/worker/HarvestEntry'
 import TransportUpdate  from './pages/worker/TransportUpdate'
 import WasteSubmit      from './pages/worker/WasteSubmit'
-import MySchedule       from './pages/worker/MySchedule'
 import Profile          from './pages/worker/Profile'
 import MyRecords        from './pages/worker/MyRecords'
 import SulurManagement from './pages/admin/SulurManagement'
@@ -93,8 +94,12 @@ function App() {
         {/* ── Admin routes ── */}
         <Route path="/dashboard"  element={<AdminRoute><AdminDashboard /></AdminRoute>} />
         <Route path="/harvest"    element={<AdminRoute><HarvestPage /></AdminRoute>} />
+        <Route path="/harvest/new" element={<AdminRoute><AdminNewHarvest /></AdminRoute>} />
         {/* Admins see any batch, workers their own; the backend enforces this */}
         <Route path="/harvest/:batchId" element={<ProtectedRoute><BatchDetails /></ProtectedRoute>} />
+        {/* Per-fruit grading: the backend allows the batch's own worker or an admin */}
+        <Route path="/harvest/:batchId/grade-fruit" element={<ProtectedRoute><GradeFruit /></ProtectedRoute>} />
+        <Route path="/grade-fruit/new" element={<ProtectedRoute><GradeFruit /></ProtectedRoute>} />
         <Route path="/transport"  element={<AdminRoute><TransportPage /></AdminRoute>} />
         {/* Admins and the transport's own creator/driver; the API enforces which */}
         <Route path="/transport/:transportId" element={<ProtectedRoute><TransportDetails /></ProtectedRoute>} />
@@ -115,7 +120,8 @@ function App() {
         <Route path="/harvest-entry"    element={<WorkerRoute><HarvestEntry /></WorkerRoute>} />
         <Route path="/transport-update" element={<WorkerRoute><TransportUpdate /></WorkerRoute>} />
         <Route path="/waste-submit"     element={<WorkerRoute><WasteSubmit /></WorkerRoute>} />
-        <Route path="/my-schedule"      element={<WorkerRoute><MySchedule /></WorkerRoute>} />
+        {/* My Schedule was merged into My Tasks; old links still work */}
+        <Route path="/my-schedule"      element={<Navigate to="/my-tasks" replace />} />
         <Route path="/my-records"       element={<WorkerRoute><MyRecords /></WorkerRoute>} />
         <Route path="/profile"          element={<ProtectedRoute><Profile /></ProtectedRoute>} />
 

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Settings, Bell, Database, Save, CheckCircle2, Target } from 'lucide-react'
 import AdminLayout from '../../components/layout/AdminLayout'
 import MarketabilityPolicyCard from '../../components/batch/MarketabilityPolicyCard'
+import FruitGradingRulesCard from '../../components/batch/FruitGradingRulesCard'
 import WastePlanningRatesCard from '../../components/waste/WastePlanningRatesCard'
 import { apiClient, apiErrorMessage, saveBlob } from '../../services/api'
 import AppSelect from '../../components/ui/AppSelect'
@@ -280,6 +281,9 @@ export default function AdminSettings() {
 
           {/* Marketability policy (saved on its own, as a new version) */}
           <MarketabilityPolicyCard />
+
+          {/* Per-fruit grading rules (proposed values until the farm confirms them) */}
+          <FruitGradingRulesCard />
 
           {/* Waste planning rates (moved from Waste Management) */}
           <WastePlanningRatesCard />
