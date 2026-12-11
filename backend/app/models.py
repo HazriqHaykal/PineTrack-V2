@@ -6,7 +6,7 @@ from sqlalchemy import (
     CheckConstraint, Column, Integer, String, Float, DateTime, Text, Boolean, ForeignKey, Date, Time, UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
-from sqlalchemy.sql import func
+from sqlalchemy.sql import false, func
 from datetime import datetime
 from .config import Base
 from .services.yield_calc import compute_yield
@@ -69,6 +69,16 @@ class Harvest(Base):
         "HarvestGrade", back_populates="harvest", cascade="all, delete-orphan",
         lazy="selectin", order_by="HarvestGrade.grade",
     )
+    # Per-fruit grading (semi-automatic): the session row exists once a batch is graded fruit by fruit
+    fruit_session = relationship(
+        "FruitGradingSession", back_populates="harvest", uselist=False, cascade="all, delete-orphan", lazy="selectin",
+    )
+    fruit_gradings = relationship("FruitGrading", back_populates="harvest", cascade="all, delete-orphan")
+
+    @property
+    def per_fruit_grading(self) -> bool:
+        """Grade totals come from fruit records; manual kg entry is closed for this batch"""
+        return self.fruit_session is not None
 
     @property
     def worker_id(self) -> int:
@@ -96,10 +106,14 @@ class Harvest(Base):
     def spoilage_rate_percent(self) -> float:
         if not self.quantity_kg:
             return 0.0
+        if not self.quantity_kg:
+            return 0.0
         return round(((self.spoilage_kg or 0) / self.quantity_kg) * 100, 2)
 
     @property
     def rejection_rate_percent(self) -> float:
+        if not self.quantity_kg:
+            return 0.0
         if not self.quantity_kg:
             return 0.0
         return round((float(self.yield_breakdown["rejected"]) / self.quantity_kg) * 100, 2)
@@ -180,6 +194,65 @@ class HarvestGrade(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     harvest = relationship("Harvest", back_populates="grades")
+
+
+class FruitGradingSession(Base):
+    """
+    Marks a batch as graded fruit by fruit. While it exists, the batch's grade
+    and damaged / rejected kg are recalculated from its active FruitGrading rows
+    and cannot be entered by hand. finished_at is set by "Finish grading", which
+    logs the rejected fruit in Waste Management (waste_ids) exactly once.
+    """
+    __tablename__ = "fruit_grading_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    harvest_id = Column(Integer, ForeignKey("harvest.id", ondelete="CASCADE"), nullable=False, unique=True)
+    started_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    started_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    finished_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    waste_ids = Column(Text, nullable=True)  # JSON list of waste records created by "Finish grading"
+    # True when the batch was started on the grading screen without a typed total:
+    # its harvested weight is then always the sum of its active fruit
+    weight_from_fruit = Column(Boolean, nullable=False, default=False, server_default=false())
+
+    harvest = relationship("Harvest", back_populates="fruit_session")
+
+
+class FruitGrading(Base):
+    """
+    One pineapple graded on the per-fruit screen. suggested_grade is what the
+    rules proposed (null when no complete rules were set); final_grade is what
+    the worker confirmed. Undo marks the row (undone_at) instead of deleting it,
+    so the record of what happened stays.
+    """
+    __tablename__ = "fruit_gradings"
+    __table_args__ = (
+        CheckConstraint("weight_kg > 0", name="ck_fruit_gradings_weight_positive"),
+        CheckConstraint("final_grade IN ('AA', 'A', 'B', 'C', 'D', 'rejected')", name="ck_fruit_gradings_final_grade"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    harvest_id = Column(Integer, ForeignKey("harvest.id", ondelete="CASCADE"), nullable=False, index=True)
+    fruit_no = Column(Integer, nullable=False)
+    weight_kg = Column(Float, nullable=False)
+    sunburn_percent = Column(Float, nullable=False)
+    look_level = Column(Integer, nullable=False)   # 0 clean, 1 minor scratches, 2 surface scars
+    shape_level = Column(Integer, nullable=False)  # 0 even, 1 slightly uneven, 2 bent or lopsided
+    defects = Column(String(120), nullable=True)   # comma separated, see fruit_grading_rules.DEFECTS
+    suggested_grade = Column(String(10), nullable=True)
+    final_grade = Column(String(10), nullable=False)
+    rules_snapshot = Column(Text, nullable=True)   # JSON of the rules used for the suggestion
+    graded_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    undone_at = Column(DateTime(timezone=True), nullable=True)
+    undone_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+    harvest = relationship("Harvest", back_populates="fruit_gradings")
+
+    @property
+    def defect_list(self) -> list:
+        return [d for d in (self.defects or "").split(",") if d]
 
 
 class MarketabilityPolicy(Base):

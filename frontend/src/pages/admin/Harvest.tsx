@@ -6,12 +6,10 @@ import { useCreateFromQuery } from '../../hooks/useCreateFromQuery'
 import LifecycleBadge from '../../components/batch/LifecycleBadge'
 import { GRADES, isMixed, normalizeGrade } from '../../components/batch/GradeBadge'
 import GradeSummary from '../../components/batch/GradeSummary'
-import GradingFields from '../../components/batch/GradingFields'
 import QualityFields, { EMPTY_QUALITY, QualityInputs, qualityError, qualityInputsFrom, qualityPayload } from '../../components/batch/QualityFields'
 import {
-  EMPTY_GRADE_INPUTS, GradeInputs, fmtKg, gradeInputsFrom, gradesPayload, previewGrading, sameGrades,
+  fmtKg,
 } from '../../components/batch/grading'
-import { useMarketabilityPolicy } from '../../hooks/useMarketabilityPolicy'
 import StatusGuide from '../../components/batch/StatusGuide'
 import IconButton from '../../components/ui/IconButton'
 import { apiClient, apiErrorMessage } from '../../services/api'
@@ -46,14 +44,11 @@ const EMPTY_FORM = {
   field_name:     '',
   harvest_date:   new Date().toISOString().split('T')[0],
   quantity_kg:    '',
-  grades:         { ...EMPTY_GRADE_INPUTS } as GradeInputs,
   quality:        { ...EMPTY_QUALITY } as QualityInputs,
   harvest_status: 'pending' as HarvestStatus,
   spoilage_kg:    '0',
   /** Graded batches: rejected after grading. Others: total rejected */
   rejected_kg:    '0',
-  non_marketable: '',
-  non_marketable_reason: 'damaged',
   notes:          '',
 }
 
@@ -127,7 +122,6 @@ export default function HarvestPage() {
   const [targetForm, setTargetForm] = useState({ max_spoilage_rate: '', max_rejection_rate: '' })
   const [targetsSaving, setTargetsSaving] = useState(false)
   const [formError, setFormError] = useState('')
-  const { policy } = useMarketabilityPolicy()
 
   const showToast = (msg: string, type: 'success' | 'error') => {
     setToast({ msg, type })
@@ -184,12 +178,8 @@ export default function HarvestPage() {
     }
   }
 
-  const openCreate = () => {
-    setEditing(null)
-    setForm({ ...EMPTY_FORM, grades: { ...EMPTY_GRADE_INPUTS }, quality: { ...EMPTY_QUALITY } })
-    setFormError('')
-    setModal(true)
-  }
+  // New batches are graded fruit by fruit: the short New Harvest form, then the grading screen
+  const openCreate = () => navigate('/harvest/new')
 
   useCreateFromQuery(openCreate)
 
@@ -199,31 +189,20 @@ export default function HarvestPage() {
       field_name:     h.field_name,
       harvest_date:   h.harvest_date,
       quantity_kg:    String(h.quantity_kg),
-      grades:         gradeInputsFrom(h.grade_quantities),
       quality:        qualityInputsFrom(h),
       harvest_status: h.harvest_status,
       spoilage_kg:    String(h.spoilage_kg),
       rejected_kg:    String(h.grading_basis === 'grade_based' ? (h.rejected_after_grading_kg ?? 0) : h.rejected_kg),
-      non_marketable: h.rejected_at_sorting_kg ? String(h.rejected_at_sorting_kg) : '',
-      non_marketable_reason: 'damaged',
       notes:          h.notes || '',
     })
     setFormError('')
     setModal(true)
   }
 
+  /** Edit only: grade quantities are never changed here (they come from grading) */
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    const grading = previewGrading(form.quantity_kg, form.grades, [], form.non_marketable)
-    const sortedOut = Number(form.non_marketable) || 0
-    if (!grading.empty && grading.error) {
-      setFormError(tr("Grading breakdown: {0}", grading.error))
-      return
-    }
-    if (editing?.grading_basis === 'grade_based' && grading.empty) {
-      setFormError(tr("A graded batch keeps its grade quantities. Enter them again or cancel."))
-      return
-    }
+    if (!editing) return
     const qualityProblem = qualityError(form.quality, form.harvest_date)
     if (qualityProblem) {
       setFormError(qualityProblem)
@@ -232,35 +211,18 @@ export default function HarvestPage() {
     setFormError('')
     setSubmitting(true)
     try {
-      if (editing) {
-        const gradesChanged = !grading.empty && (
-          !sameGrades(form.grades, gradeInputsFrom(editing.grade_quantities))
-          || Math.round(sortedOut * 100) !== Math.round((editing.rejected_at_sorting_kg ?? 0) * 100)
-        )
-        const rejectedInput = parseFloat(form.rejected_kg) || 0
-        await apiClient.updateHarvest(editing.id, {
-          grades:         gradesChanged ? gradesPayload(form.grades, form.non_marketable) : undefined,
-          ...(gradesChanged ? { non_marketable_kg: sortedOut, non_marketable_reason: form.non_marketable_reason } : {}),
-          ...qualityPayload(form.quality, 'update'),
-          harvest_status: form.harvest_status,
-          spoilage_kg:    parseFloat(form.spoilage_kg) || 0,
-          // Graded: total rejection = non-marketable at sorting + rejected after grading
-          rejected_kg:    grading.empty ? rejectedInput : Math.round((sortedOut + rejectedInput) * 100) / 100,
-          notes:          form.notes,
-        })
-        showToast(tr("Harvest updated"), 'success')
-      } else {
-        await apiClient.createHarvest({
-          field_name:     form.field_name,
-          harvest_date:   form.harvest_date,
-          quantity_kg:    parseFloat(form.quantity_kg),
-          grades:         gradesPayload(form.grades, form.non_marketable),
-          ...(sortedOut > 0 ? { non_marketable_kg: sortedOut, non_marketable_reason: form.non_marketable_reason } : {}),
-          ...qualityPayload(form.quality, 'create'),
-          notes:          form.notes,
-        })
-        showToast(tr("Harvest created"), 'success')
-      }
+      const graded = editing.grading_basis === 'grade_based'
+      const sortedOut = editing.rejected_at_sorting_kg ?? 0
+      const rejectedInput = parseFloat(form.rejected_kg) || 0
+      await apiClient.updateHarvest(editing.id, {
+        ...qualityPayload(form.quality, 'update'),
+        harvest_status: form.harvest_status,
+        spoilage_kg:    parseFloat(form.spoilage_kg) || 0,
+        // Graded: total rejection = rejected at sorting (from grading) + rejected after grading
+        rejected_kg:    graded ? Math.round((sortedOut + rejectedInput) * 100) / 100 : rejectedInput,
+        notes:          form.notes,
+      })
+      showToast(tr("Harvest updated"), 'success')
       setModal(false)
       load()
     } catch (err) {
@@ -500,8 +462,8 @@ export default function HarvestPage() {
 
       {/* Create / Edit Modal */}
       <Modal
-        open={modalOpen}
-        title={editing ? tr("Edit Harvest") : tr("New Harvest Batch")}
+        open={modalOpen && !!editing}
+        title={tr("Edit Harvest")}
         onClose={() => setModal(false)}
         wide
       >
@@ -533,40 +495,35 @@ export default function HarvestPage() {
                 />
               </div>
               <div>
-                <label className={LABEL_CLS}>{tr("Quantity (kg) *")}</label>
+                <label className={LABEL_CLS}>{tr("Quantity (kg)")}</label>
                 <input
                   type="number"
                   value={form.quantity_kg}
-                  onChange={(e) => setForm({ ...form, quantity_kg: e.target.value })}
-                  min="0.1" step="0.1"
-                  disabled={!!editing}
+                  readOnly
+                  disabled
                   className={INPUT_CLS}
-                  required
                 />
+                {editing?.per_fruit_grading && (
+                  <p className="mt-1 text-xs text-gray-500">{tr("Sum of the graded fruit")}</p>
+                )}
               </div>
             </div>
           </section>
 
           <section aria-labelledby="harvest-sec-grading" className="border-t border-gray-100 pt-4">
-            <SectionHeading id="harvest-sec-grading" title={tr("Grading Breakdown")} optional />
-            <p className="-mt-1.5 mb-3 text-xs text-gray-500">
-              {editing?.grading_basis === 'legacy'
-                ? tr("Legacy record graded as a single Grade {0}. Enter the kg of each grade to switch it to grade-based yield, or leave blank to keep it as is.", editing.quality_grade)
-                : tr("Kilograms of each grade, as sorted by the farmer. Leave all blank if the batch has not been graded yet.")}
+            <SectionHeading id="harvest-sec-grading" title={tr("Grading Breakdown")} />
+            {editing?.grading_basis === 'grade_based' ? (
+              <GradeSummary harvest={editing} />
+            ) : (
+              <p className="text-sm text-gray-600">
+                {editing?.grading_basis === 'legacy'
+                  ? tr("Legacy record graded as a single Grade {0}.", editing.quality_grade)
+                  : tr("Not graded yet.")}
+              </p>
+            )}
+            <p className="mt-2 text-xs text-gray-500">
+              {tr("Grades are recorded fruit by fruit on the batch's grading screen and cannot be edited here.")}
             </p>
-            <GradingFields
-              total={form.quantity_kg}
-              values={form.grades}
-              onChange={(grades) => setForm({ ...form, grades })}
-              nonMarketable={form.non_marketable}
-              onNonMarketableChange={(v) => setForm({ ...form, non_marketable: v })}
-              reason={form.non_marketable_reason}
-              onReasonChange={(v) => setForm({ ...form, non_marketable_reason: v })}
-              emptyHint={editing?.grading_basis === 'grade_based'
-                ? tr("A graded batch must keep its grade quantities.")
-                : tr("No grades entered: the batch stays ungraded.")}
-              idPrefix="harvest-grade"
-            />
           </section>
 
           <section aria-labelledby="harvest-sec-quality" className="border-t border-gray-100 pt-4">
@@ -597,10 +554,10 @@ export default function HarvestPage() {
                     />
                   </div>
                   {(() => {
-                    const g = previewGrading(form.quantity_kg, form.grades, policy?.marketable_grades ?? editing.marketable_grades ?? [], form.non_marketable)
+                    const graded = editing.grading_basis === 'grade_based'
                     const spoiled = parseFloat(form.spoilage_kg) || 0
                     const rejected = parseFloat(form.rejected_kg) || 0
-                    return !g.empty ? (
+                    return graded ? (
                       <div className="col-span-2 grid grid-cols-2 gap-3 bg-gray-50 rounded-lg p-3">
                         <div>
                           <label htmlFor="spoilage_kg" className={LABEL_CLS}>{tr("Spoilage (kg)")}</label>
@@ -625,8 +582,8 @@ export default function HarvestPage() {
                           />
                         </div>
                         <p className="col-span-2 text-xs text-gray-600">
-                          {tr("Fruit spoiled or rejected after grading is deducted from the graded quantities; non-marketable fruit at sorting is entered above.")}
-                          {g.reconciled && tr(" Marketable quantity: {0} (calculated on save).", fmtKg(Math.max(Math.round((g.marketable - spoiled - rejected) * 100) / 100, 0)))}
+                          {tr("Fruit spoiled or rejected after grading is deducted from the graded quantities.")}
+                          {tr(" Marketable quantity: {0} (calculated on save).", fmtKg(Math.max(Math.round(((editing.graded_marketable_kg ?? 0) - spoiled - rejected) * 100) / 100, 0)))}
                         </p>
                       </div>
                     ) : (
@@ -683,7 +640,7 @@ export default function HarvestPage() {
             </button>
             <button type="submit" disabled={submitting}
               className="px-4 py-2 bg-green-700 hover:bg-green-800 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-60 sm:min-w-36">
-              {submitting ? tr("Saving…") : editing ? tr("Update Harvest") : tr("Create Harvest")}
+              {submitting ? tr("Saving…") : tr("Update Harvest")}
             </button>
           </div>
         </form>

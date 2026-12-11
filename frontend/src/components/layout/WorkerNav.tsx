@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Calendar, CheckSquare, Layers, LogOut, Recycle, Sprout, Truck, UserCircle } from 'lucide-react'
+import { CheckSquare, Layers, LogOut, Recycle, Sprout, Truck, UserCircle } from 'lucide-react'
 import { authService } from '../../services/auth'
 
 import { tr } from '../../i18n'
@@ -11,7 +11,6 @@ const TABS = [
   { icon: Sprout,      label: tr("Harvest"),   path: '/harvest-entry',    match: ['/harvest-entry', '/harvest/', '/my-records'] },
   { icon: Truck,       label: tr("Transport"), path: '/transport-update', match: ['/transport-update', '/transport/'] },
   { icon: Recycle,     label: tr("Waste"),     path: '/waste-submit',     match: ['/waste-submit'] },
-  { icon: Calendar,    label: tr("Schedule"),  path: '/my-schedule',      match: ['/my-schedule'] },
 ]
 
 function Brand({ dark }: { dark?: boolean }) {
@@ -94,42 +93,36 @@ export default function WorkerNav() {
       </aside>
 
       {/* ── Phones and tablets: top bar ────────────────────────────────────── */}
-      <header className="xl:hidden sticky top-0 z-40 border-b border-gray-200 bg-white/95 backdrop-blur pt-[env(safe-area-inset-top)]">
+      <header className="xl:hidden sticky top-0 z-40 rounded-b-3xl bg-green-900 pt-[env(safe-area-inset-top)] group-has-[[data-green-header]]/worker:rounded-b-none group-has-[[data-green-header]]/worker:shadow-[0_2px_0_0_#14532d]">
         <div className="mx-auto flex h-14 max-w-3xl items-center justify-between px-4 sm:px-6">
-          <Link to="/my-tasks" aria-label={tr("PineTrack home")}><Brand /></Link>
-          <div className="ml-auto mr-2"><LanguageToggle compact /></div>
+          <Link to="/my-tasks" aria-label={tr("PineTrack home")} className="rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f29b38]"><Brand dark /></Link>
+          <div className="ml-auto mr-2"><LanguageToggle compact pill /></div>
           <Link to="/profile" aria-label={tr("Your profile")} aria-current={onProfile ? 'page' : undefined}
-            className={`flex items-center gap-2 rounded-full py-1 pl-1 pr-1 sm:pr-3 transition-colors ${onProfile ? 'bg-green-50' : 'hover:bg-gray-100'}`}>
-            <span className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-semibold ${
-              onProfile ? 'bg-green-700 text-white' : 'bg-green-50 text-green-800 ring-1 ring-green-200'
+            className="flex items-center gap-2 rounded-full p-0.5 sm:pr-3 transition-colors hover:bg-white/10">
+            <span className={`flex h-9 w-9 items-center justify-center rounded-full bg-white text-sm font-bold text-green-900 ${
+              onProfile ? 'ring-2 ring-[#f29b38]' : ''
             }`}>
-              {user ? initials(name) : <UserCircle size={18} />}
+              {user ? initials(name).slice(0, 1) : <UserCircle size={18} />}
             </span>
-            <span className="hidden sm:block max-w-[10rem] truncate text-sm font-medium text-gray-700">{name}</span>
+            <span className="hidden sm:block max-w-[10rem] truncate text-sm font-medium text-white">{name}</span>
           </Link>
         </div>
       </header>
 
       {/* ── Phones and tablets: bottom tab bar ─────────────────────────────── */}
       <nav aria-label={tr("Main")} data-bottom-nav
-        className="xl:hidden fixed inset-x-0 bottom-0 z-50 border-t border-gray-200 bg-white/95 backdrop-blur shadow-[0_-2px_12px_rgba(16,24,40,0.06)] pb-[env(safe-area-inset-bottom)]">
-        <ul className="mx-auto grid max-w-xl grid-cols-6 px-1">
+        className="xl:hidden fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 mx-auto max-w-xl rounded-full bg-green-900 p-1.5 shadow-[0_6px_24px_rgba(16,24,40,0.25)]">
+        <ul className="grid grid-cols-5 gap-1">
           {TABS.map(({ icon: Icon, label, path, match }) => {
             const active = isActive(match)
             return (
               <li key={path}>
                 <Link to={path} aria-current={active ? 'page' : undefined}
-                  className="group flex min-h-[64px] flex-col items-center justify-center gap-1 px-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-600 rounded-lg">
-                  <span className={`flex h-8 w-14 max-w-full items-center justify-center rounded-full transition-colors ${
-                    active ? 'bg-green-100 text-green-800' : 'text-gray-500 group-hover:bg-gray-100 group-hover:text-gray-700'
+                  className={`flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-full px-0.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f29b38] ${
+                    active ? 'bg-white text-green-900' : 'text-white/85 hover:bg-white/10 hover:text-white'
                   }`}>
-                    <Icon size={20} strokeWidth={active ? 2.1 : 1.75} />
-                  </span>
-                  <span className={`max-w-full truncate text-[11px] leading-none ${
-                    active ? 'font-semibold text-green-800' : 'font-medium text-gray-500'
-                  }`}>
-                    {label}
-                  </span>
+                  <Icon size={18} strokeWidth={active ? 2.1 : 1.75} />
+                  <span className="max-w-full truncate text-[10px] font-semibold leading-none">{label}</span>
                 </Link>
               </li>
             )

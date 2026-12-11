@@ -157,6 +157,18 @@ class HarvestService:
         old_sorted_out = kg(harvest.rejected_at_sorting_kg or 0)
         new_sorted_out = old_sorted_out
         reason = HarvestService._sorted_out_reason(harvest_data.non_marketable_reason)
+        if (harvest.per_fruit_grading and harvest_data.quantity_kg is not None
+                and kg(harvest_data.quantity_kg) != kg(harvest.quantity_kg)):
+            raise ValueError(
+                "This batch's harvested weight is the sum of its graded fruit and cannot be edited. "
+                "Add or undo fruit on the per-fruit grading screen instead"
+            )
+        if harvest.per_fruit_grading and (harvest_data.grades is not None or harvest_data.non_marketable_kg is not None):
+            # One method per batch, so no fruit is counted twice
+            raise ValueError(
+                "This batch is graded fruit by fruit, so its grade and damaged / rejected kg come from the "
+                "fruit records. Add or undo fruit on the per-fruit grading screen instead"
+            )
         if harvest_data.grades is not None:
             quantities = GradingService.validate_breakdown(
                 harvest.quantity_kg, harvest_data.grades, harvest_data.non_marketable_kg

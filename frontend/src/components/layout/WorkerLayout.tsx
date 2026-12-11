@@ -6,16 +6,18 @@ interface WorkerLayoutProps {
 }
 
 /**
- * Bottom padding keeps the last card clear of the fixed bottom tab bar
- * (64 px + 12 px breathing room + the device's safe-area inset).
+ * Bottom padding keeps the last card clear of the floating bottom tab bar
+ * (64 px bar + 12 px gap below it + 12 px breathing room + the safe-area inset).
  */
-export const BOTTOM_NAV_CLEARANCE = 'pb-[calc(4.75rem+env(safe-area-inset-bottom))] xl:pb-0'
+export const BOTTOM_NAV_CLEARANCE = 'pb-[calc(5.5rem+env(safe-area-inset-bottom))] xl:pb-0'
 
 export default function WorkerLayout({ children }: WorkerLayoutProps) {
   return (
-    <div className="min-h-screen bg-gray-50 xl:flex">
+    <div className="group/worker min-h-screen bg-gray-50 xl:flex">
       <WorkerNav />
-      <main className={`flex-1 min-w-0 overflow-x-hidden ${BOTTOM_NAV_CLEARANCE}`}>
+      {/* overflow-x-clip, not hidden: hidden makes <main> a scroll container, which clips the green
+          band's 1 px tuck under the top bar and stops sticky bars inside the page from sticking */}
+      <main className={`flex-1 min-w-0 overflow-x-clip ${BOTTOM_NAV_CLEARANCE}`}>
         {children}
       </main>
     </div>

@@ -14,7 +14,7 @@ import { tr } from '../../i18n'
  * itself: the user chooses.
  */
 export default function HandlingFields({
-  wasteType, lossCause, classification, notes, value, onChange, labelCls, idPrefix = 'handling',
+  wasteType, lossCause, classification, notes, value, onChange, labelCls, idPrefix = 'handling', compact = false,
 }: {
   wasteType: string
   lossCause: string
@@ -24,6 +24,8 @@ export default function HandlingFields({
   onChange: (method: string) => void
   labelCls: string
   idPrefix?: string
+  /** Worker form: the select labelled "Handling" and a one-line suggestion under it */
+  compact?: boolean
 }) {
   const [s, setS] = useState<HandlingSuggestion | null>(null)
 
@@ -42,6 +44,49 @@ export default function HandlingFields({
   const chosenBlocked = value && restricted[value as HandlingMethod]
   // A suggested reuse route is illustrated only when it is allowed for this waste
   const showArt = s && !(s.method && restricted[s.method])
+
+  const select = (label: string) => (
+    <div>
+      <label htmlFor={`${idPrefix}-method`} className={labelCls}>{label}</label>
+      <AppSelect id={`${idPrefix}-method`} value={value} onChange={onChange} error={!!chosenBlocked}
+        options={[
+          { value: '', label: tr("Not decided yet") },
+          ...HANDLING_METHODS.map((m) => ({
+            value: m.value, label: m.label,
+            disabled: !!restricted[m.value],
+            description: restricted[m.value] ? tr("Not allowed for this waste") : undefined,
+          })),
+        ]} />
+      {chosenBlocked && <p className="mt-1 text-xs text-red-700">{chosenBlocked}</p>}
+    </div>
+  )
+
+  if (compact) {
+    const canUse = s?.method && s.method !== value && !restricted[s.method]
+    return (
+      <div className="space-y-1.5">
+        {select(tr("Handling"))}
+        {s && (
+          <div className="flex items-start justify-between gap-3 px-1 text-sm">
+            <p className="min-w-0 text-gray-700" title={s.explanation}>
+              {tr("Suggested: {0}", s.method_label ?? s.action)}
+            </p>
+            {canUse && (
+              <button type="button" onClick={() => onChange(s.method!)}
+                className="shrink-0 rounded-full px-2 py-0.5 text-sm font-semibold text-green-800 hover:bg-green-50">
+                {tr("Use")}
+              </button>
+            )}
+          </div>
+        )}
+        {s?.warning && (
+          <p className="flex gap-1.5 px-1 text-xs text-amber-900">
+            <AlertTriangle size={13} className="shrink-0 mt-px" />{s.warning}
+          </p>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-3">
@@ -73,19 +118,7 @@ export default function HandlingFields({
         )}
       </div>
 
-      <div>
-        <label htmlFor={`${idPrefix}-method`} className={labelCls}>{tr("Actual handling method")}</label>
-        <AppSelect id={`${idPrefix}-method`} value={value} onChange={onChange} error={!!chosenBlocked}
-          options={[
-            { value: '', label: tr("Not decided yet") },
-            ...HANDLING_METHODS.map((m) => ({
-              value: m.value, label: m.label,
-              disabled: !!restricted[m.value],
-              description: restricted[m.value] ? tr("Not allowed for this waste") : undefined,
-            })),
-          ]} />
-        {chosenBlocked && <p className="mt-1 text-xs text-red-700">{chosenBlocked}</p>}
-      </div>
+      {select(tr("Actual handling method"))}
     </div>
   )
 }

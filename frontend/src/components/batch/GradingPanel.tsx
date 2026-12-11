@@ -1,11 +1,11 @@
 import React, { useState } from 'react'
-import { AlertTriangle, ClipboardCheck, Info, Pencil } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { AlertTriangle, ClipboardCheck, Info, Pencil, Scale } from 'lucide-react'
 import { apiClient, apiErrorMessage } from '../../services/api'
 import { BatchGrading, Harvest } from '../../types'
 import { GRADE_META, PENDING_DOT, REJECTED_DOT } from './GradeBadge'
-import GradingFields from './GradingFields'
 import QualityFields, { QualityInputs, qualityError, qualityInputsFrom, qualityPayload } from './QualityFields'
-import { EMPTY_GRADE_INPUTS, GradeInputs, fmtKg, gradeInputsFrom, gradesPayload, previewGrading } from './grading'
+import { fmtKg } from './grading'
 import { locale } from '../../i18n'
 
 import { tr } from '../../i18n'
@@ -260,67 +260,10 @@ function QualityMeasurements({ batch, onSaved }: { batch: Harvest; onSaved: () =
 export default function GradingPanel({ batch, grading, onSaved }: {
   batch: Harvest; grading: BatchGrading; onSaved: () => void
 }) {
-  const batchId = batch.id
-  const [editing, setEditing] = useState(false)
-  const [values, setValues] = useState<GradeInputs>({ ...EMPTY_GRADE_INPUTS })
-  const [nonMarketable, setNonMarketable] = useState('')
-  const [reason, setReason] = useState('damaged')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const graded = grading.basis === 'grade_based'
-  const total = String(grading.harvested_kg)
-
-  const start = () => {
-    setValues(graded ? gradeInputsFrom(Object.fromEntries(grading.grades.map((r) => [r.grade, r.quantity_kg]))) : { ...EMPTY_GRADE_INPUTS })
-    setNonMarketable(graded && grading.rejected_at_sorting_kg ? String(grading.rejected_at_sorting_kg) : '')
-    setReason('damaged')
-    setError(null)
-    setEditing(true)
-  }
-
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const preview = previewGrading(total, values, [], nonMarketable)
-    if (preview.empty || preview.error) {
-      setError(preview.error ?? tr("Enter the quantity of at least one grade."))
-      return
-    }
-    setSaving(true)
-    setError(null)
-    try {
-      await apiClient.updateHarvest(batchId, {
-        grades: gradesPayload(values, nonMarketable) ?? {},
-        non_marketable_kg: Number(nonMarketable) || 0,
-        non_marketable_reason: reason,
-      })
-      setEditing(false)
-      onSaved()
-    } catch (err) {
-      setError(apiErrorMessage(err, tr("Could not save the grade quantities")))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const editor = editing && (
-    <form onSubmit={save} className="space-y-3 rounded-xl border border-gray-200 p-4">
-      <p className="text-sm font-semibold text-gray-900">{graded ? tr("Edit grade quantities") : tr("Record grade quantities")}</p>
-      <p className="text-xs text-gray-600">{tr("The grades and damaged / rejected fruit may not exceed the {0} harvested; anything left stays pending.", fmtKg(grading.harvested_kg))}</p>
-      <GradingFields total={total} values={values} onChange={setValues} idPrefix={`batch-${batchId}-grade`}
-        nonMarketable={nonMarketable} onNonMarketableChange={setNonMarketable} reason={reason} onReasonChange={setReason} />
-      {error && (
-        <p className="flex gap-2 text-sm text-red-700"><AlertTriangle size={15} className="shrink-0 mt-0.5" />{error}</p>
-      )}
-      <div className="flex gap-2 justify-end">
-        <button type="button" onClick={() => setEditing(false)}
-          className="px-4 py-2 border border-gray-200 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-50">{tr("Cancel")}</button>
-        <button type="submit" disabled={saving}
-          className="px-4 py-2 bg-green-700 hover:bg-green-800 text-white rounded-lg text-sm font-medium disabled:opacity-60">
-          {saving ? tr("Saving…") : tr("Save grades")}
-        </button>
-      </div>
-    </form>
-  )
+  // Grading is done fruit by fruit; kg-per-grade batches from before are shown as recorded
+  const perFruit = !!batch.per_fruit_grading
+  const fruitLink = `/harvest/${batch.id}/grade-fruit`
 
   if (!graded) {
     const legacy = grading.basis === 'legacy'
@@ -342,14 +285,13 @@ export default function GradingPanel({ batch, grading, onSaved }: {
               <span className="text-gray-600"> ({grading.marketable_yield_percent}%{legacy ? tr(", legacy calculation") : ', provisional'})</span>
             </p>
           </div>
-          {!editing && (
-            <button onClick={start}
+          {!legacy && (
+            <Link to={fruitLink}
               className="inline-flex items-center gap-1.5 px-3 py-2 bg-green-700 hover:bg-green-800 text-white rounded-lg text-sm font-medium">
-              <ClipboardCheck size={15} /> {tr("Record grade quantities")}
-            </button>
+              <Scale size={15} /> {tr("Grade fruit one by one")}
+            </Link>
           )}
         </div>
-        {editor}
         <QualityMeasurements batch={batch} onSaved={onSaved} />
       </div>
     )
@@ -360,19 +302,22 @@ export default function GradingPanel({ batch, grading, onSaved }: {
       <div>
         <div className="flex items-baseline justify-between gap-3 mb-2">
           <p className="text-sm font-semibold text-gray-900">{tr("Grading distribution")}</p>
-          {!editing && (
-            <button onClick={start} className="inline-flex items-center gap-1 text-xs font-medium text-green-700 hover:underline">
-              <Pencil size={12} /> {tr("Edit grade quantities")}
-            </button>
+          {perFruit && (
+            <Link to={fruitLink} className="inline-flex items-center gap-1 text-xs font-medium text-green-700 hover:underline">
+              <Scale size={12} /> {tr("Open per-fruit grading")}
+            </Link>
           )}
         </div>
         <GradeDistribution g={grading} />
+        <p className="mt-2 text-xs text-gray-600">
+          {perFruit
+            ? tr("Graded fruit by fruit: these totals are added up from the fruit records. Add or undo fruit on the per-fruit grading screen.")
+            : tr("Recorded as kg per grade before one-by-one grading was introduced. Shown as recorded.")}
+        </p>
       </div>
-      {editor}
       <YieldFigures g={grading} />
       <QualityMeasurements batch={batch} onSaved={onSaved} />
       <PolicyNote g={grading} />
     </div>
   )
 }
-

@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Ban, Bug, Check, CheckCircle2, Clock, Hammer, Scissors } from 'lucide-react'
+import { CheckCircle2, ChevronDown, Plus } from 'lucide-react'
 import WorkerLayout from '../../components/layout/WorkerLayout'
-import {
-  ErrorNote, ICON_STROKE, Section, WorkerPage, inputCls, labelCls, primaryBtn, secondaryBtn,
-} from '../../components/worker/ui'
+import { ErrorNote, GreenHeader, ICON_STROKE, chipCls, inputCls, pillPrimary, pillSecondary, roundCard } from '../../components/worker/ui'
 import HandlingFields from '../../components/waste/HandlingFields'
 import { LOSS_CAUSES, LOSS_STAGES, causeLabel, methodLabel, stageLabel, typeLabel } from '../../components/waste/wasteMeta'
 import { apiClient, apiErrorMessage } from '../../services/api'
@@ -23,19 +21,37 @@ interface FormState {
   quantity_kg: string
   handling_method: '' | HandlingMethod
   description: string
+  /** For type Other: what the waste is (saved at the start of the notes) */
+  other_what: string
 }
 
-const WASTE_TYPES: { value: WasteType; desc: string; icon: React.ElementType }[] = [
-  { value: 'damaged',      desc: tr("Bruised, bitten or broken"), icon: Hammer },
-  { value: 'rotten',       desc: tr("Decay or infection"),        icon: Bug },
-  { value: 'overripe',     desc: tr("Too ripe for market"),       icon: Clock },
-  { value: 'unused_parts', desc: tr("Crowns, peels, cores"),      icon: Scissors },
-  { value: 'other',        desc: tr("Anything else"),             icon: Ban },
+const WASTE_TYPES: { value: WasteType; desc: string }[] = [
+  { value: 'damaged',      desc: tr("Bruised, bitten or broken") },
+  { value: 'rotten',       desc: tr("Decay or infection") },
+  { value: 'overripe',     desc: tr("Too ripe for market") },
+  { value: 'unused_parts', desc: tr("Crowns, peels, cores") },
+  { value: 'other',        desc: tr("Anything else") },
 ]
 
+const label = 'block text-sm font-semibold text-gray-900 mb-1.5'
+const chip = chipCls
+
 const EMPTY: FormState = {
-  waste_type: 'damaged', loss_cause: '', harvest_id: '', loss_stage: '', quantity_kg: '', handling_method: '', description: '',
+  waste_type: 'damaged', loss_cause: '', harvest_id: '', loss_stage: '', quantity_kg: '', handling_method: '', description: '', other_what: '',
 }
+
+/** Fixed (untranslated) prefix, so the notes read the same whatever language the worker uses */
+const OTHER_PREFIX = 'Other: '
+
+/** Notes as saved: "Other: <what>" first for type Other, then the worker's own notes */
+const notesFor = (f: FormState) => [
+  f.waste_type === 'other' && f.other_what.trim() ? OTHER_PREFIX + f.other_what.trim() : '',
+  f.description.trim(),
+].filter(Boolean).join('\n')
+
+/** What an Other entry was, read back from its notes */
+const otherWhat = (notes?: string | null) =>
+  notes?.startsWith(OTHER_PREFIX) ? notes.split('\n')[0].slice(OTHER_PREFIX.length) : ''
 
 /** Classification follows from how the waste is handled, so farmers do not have to choose it */
 const classificationFor = (m: FormState['handling_method']): Waste['classification'] =>
@@ -64,6 +80,8 @@ export default function WasteSubmit() {
   const [params] = useSearchParams()
   const [form, setForm] = useState<FormState>(() => prefill(params))
   const fromHarvest = !!params.get('batch')
+  // Batch, loss stage and notes are tucked away; opened when a batch came with the link
+  const [more, setMore] = useState(fromHarvest)
   const [submitting, setSubmitting] = useState(false)
   const [saved, setSaved] = useState<Waste | null>(null)
   const [error, setError] = useState('')
@@ -82,7 +100,8 @@ export default function WasteSubmit() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!form.quantity_kg || !(parseFloat(form.quantity_kg) > 0)) return setError(tr("Enter the waste quantity in kg."))
-    if (form.harvest_id && !form.loss_stage) return setError(tr("Choose when this loss happened."))
+    if (form.waste_type === 'other' && !form.other_what.trim()) return setError(tr("Say what the other waste is."))
+    if (form.harvest_id && !form.loss_stage) { setMore(true); return setError(tr("Choose when this loss happened.")) }
     setError('')
     setSubmitting(true)
     try {
@@ -95,7 +114,7 @@ export default function WasteSubmit() {
         quantity_kg:     parseFloat(form.quantity_kg),
         handling_method: form.handling_method || null,
         classification:  classificationFor(form.handling_method),
-        notes:           form.description.trim() || undefined,
+        notes:           notesFor(form) || undefined,
       })
       setSaved(created)
     } catch (err) {
@@ -107,6 +126,7 @@ export default function WasteSubmit() {
 
   const reset = () => {
     setSaved(null)
+    setMore(false)
     setForm({ ...EMPTY })
   }
 
@@ -114,15 +134,17 @@ export default function WasteSubmit() {
     const batch = batches.find(b => b.id === saved.harvest_id)
     return (
       <WorkerLayout>
-        <WorkerPage title={tr("Waste Logged")} narrow>
-          <section className="rounded-xl border border-gray-200 bg-white p-5 text-center shadow-sm">
+        <GreenHeader title={tr("Waste logged")}>{tr("Saved to your records")}</GreenHeader>
+        <div className="mx-auto w-full max-w-xl px-4 sm:px-6 py-5 space-y-4">
+          <section className={`${roundCard} p-5 text-center`}>
             <span className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-green-50 text-green-700">
               <CheckCircle2 size={26} strokeWidth={ICON_STROKE} />
             </span>
             <p className="text-sm text-gray-600">{tr("The waste entry has been recorded.")}</p>
-            <dl className="mt-4 space-y-2 rounded-lg bg-gray-50 p-4 text-left text-sm">
+            <dl className="mt-4 space-y-2 rounded-xl bg-gray-50 p-4 text-left text-sm">
               {[
-                [tr("Type"), typeLabel(saved.waste_type)],
+                [tr("Type"), saved.waste_type === 'other' && otherWhat(saved.notes)
+                  ? `${typeLabel(saved.waste_type)} (${otherWhat(saved.notes)})` : typeLabel(saved.waste_type)],
                 [tr("Cause"), causeLabel(saved.loss_cause)],
                 [tr("Quantity"), tr("{0} kg", saved.quantity_kg)],
                 [tr("Batch"), batch ? batch.batch_number : tr("Not linked")],
@@ -136,120 +158,132 @@ export default function WasteSubmit() {
               <p className="mt-3 text-xs text-gray-500">{tr("Taken off the batch's available stock once. It is not deducted again.")}</p>
             )}
           </section>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <button onClick={reset} className={primaryBtn}>{tr("Log Another")}</button>
-            <button onClick={() => navigate('/my-records')} className={secondaryBtn}>{tr("View My Records")}</button>
+          <div className="grid gap-2.5">
+            <button onClick={reset} className={`${pillPrimary} w-full`}>{tr("Log another")}</button>
+            <button onClick={() => navigate('/my-records')} className={`${pillSecondary} w-full`}>{tr("View My Records")}</button>
           </div>
-        </WorkerPage>
+        </div>
       </WorkerLayout>
     )
   }
 
   const stageChoice = LOSS_STAGES.find((s) => s.value === form.loss_stage)
+  const typeChoice = WASTE_TYPES.find((t) => t.value === form.waste_type)
 
   return (
     <WorkerLayout>
-      <WorkerPage title={tr("Log Waste")} subtitle={tr("Record produce that cannot be sold or used")} narrow>
-        <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+      <GreenHeader title={tr("Log waste")}>{tr("Fruit that cannot be sold or used")}</GreenHeader>
+      <form onSubmit={handleSubmit} noValidate
+        className="mx-auto flex w-full max-w-xl flex-col gap-5 px-4 sm:px-6 pt-5 min-h-[calc(100dvh-13rem)] xl:min-h-0">
 
-          {fromHarvest && (
-            <p className="rounded-lg border border-gray-200 bg-white px-4 py-3 text-xs text-gray-600">
-              {tr("Filled in from the damaged / rejected fruit of your harvest batch. It classifies that rejection and is not deducted from the batch a second time.")}
-            </p>
-          )}
+        {fromHarvest && (
+          <p className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-xs text-gray-600">
+            {tr("Filled in from the damaged / rejected fruit of your harvest batch. It classifies that rejection and is not deducted from the batch a second time.")}
+          </p>
+        )}
 
-          <Section title={tr("A. Waste Identification")}>
-            <div role="radiogroup" aria-label={tr("Waste type")} className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {WASTE_TYPES.map(({ value, desc, icon: Icon }) => {
-                const active = form.waste_type === value
-                return (
-                  <button key={value} type="button" role="radio" aria-checked={active}
-                    onClick={() => set('waste_type', value)}
-                    className={`relative flex min-h-[64px] items-start gap-2.5 rounded-lg border p-3 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 ${
-                      active ? 'border-green-700 bg-green-50 ring-1 ring-green-700' : 'border-gray-200 bg-white hover:border-gray-300'
-                    }`}>
-                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${active ? 'bg-white text-green-800' : 'bg-gray-100 text-gray-600'}`}>
-                      <Icon size={17} strokeWidth={ICON_STROKE} />
-                    </span>
-                    <span className="min-w-0">
-                      <span className={`block text-sm font-semibold ${active ? 'text-green-900' : 'text-gray-900'}`}>{typeLabel(value)}</span>
-                      <span className="block text-xs text-gray-500 leading-snug">{desc}</span>
-                    </span>
-                    {active && <Check size={15} strokeWidth={2.5} className="absolute right-2.5 top-2.5 text-green-700" aria-hidden />}
-                  </button>
-                )
-              })}
+        {/* Type */}
+        <div>
+          <p id="waste-type-label" className={label}>{tr("What type?")}</p>
+          <div role="radiogroup" aria-labelledby="waste-type-label" className="flex flex-wrap gap-2">
+            {WASTE_TYPES.map(({ value }) => {
+              const on = form.waste_type === value
+              return (
+                <button key={value} type="button" role="radio" aria-checked={on}
+                  onClick={() => set('waste_type', value)} className={chip(on)}>
+                  {typeLabel(value)}
+                </button>
+              )
+            })}
+          </div>
+          {form.waste_type === 'other' ? (
+            <div className="mt-3">
+              <label htmlFor="waste_other" className={label}>{tr("What is it?")} <span className="text-red-600">*</span></label>
+              <input id="waste_other" type="text" autoFocus maxLength={80} value={form.other_what}
+                onChange={(e) => set('other_what', e.target.value)} placeholder={tr("e.g. leaves, sacks, packaging")}
+                className={`${inputCls} rounded-xl`} />
             </div>
+          ) : typeChoice && <p className="mt-1.5 text-xs text-gray-500">{typeChoice.desc}</p>}
+        </div>
 
-            <div>
-              <label htmlFor="waste_cause" className={labelCls}>{tr("Cause of loss")} <span className="font-normal text-gray-500">{tr("(optional)")}</span></label>
-              <AppSelect id="waste_cause" value={form.loss_cause} onChange={(v) => set('loss_cause', v as FormState['loss_cause'])}
-                options={[{ value: '', label: tr("Not sure / not recorded") }, ...LOSS_CAUSES.map((c) => ({ value: c.value, label: c.label }))]} />
-            </div>
+        {/* Quantity */}
+        <div className="flex items-center justify-between gap-3">
+          <label htmlFor="waste_qty" className="text-sm font-semibold text-gray-900">{tr("How much?")}</label>
+          <div className="flex items-center gap-2">
+            <input id="waste_qty" type="number" inputMode="decimal" placeholder="0.0" min="0" step="0.01"
+              value={form.quantity_kg} onChange={e => set('quantity_kg', e.target.value)}
+              className="h-12 w-32 rounded-xl border border-gray-300 bg-white px-3 text-right text-xl tabular-nums text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-600" />
+            <span className="text-sm font-medium text-gray-700">kg</span>
+          </div>
+        </div>
 
-            <div>
-              <label htmlFor="waste_batch" className={labelCls}>{tr("Harvest batch")} <span className="font-normal text-gray-500">{tr("(optional)")}</span></label>
-              <SearchableSelect id="waste_batch" value={form.harvest_id}
-                onChange={v => setForm(p => ({ ...p, harvest_id: v, loss_stage: v ? p.loss_stage : '' }))}
-                emptyOptionLabel={tr("Not from a specific batch")} placeholder={tr("Not from a specific batch")}
-                searchPlaceholder={tr("Search batch number or field")} loading={batchesLoading}
-                noResultsText={tr("No batches match")}
-                options={batches.map(h => ({
-                  value: String(h.id), label: h.batch_number, keywords: h.field_name,
-                  description: tr("{0} · {1} kg · {2}", h.field_name, h.quantity_kg.toLocaleString(), h.harvest_date),
-                }))} />
-            </div>
+        {/* Cause */}
+        <div>
+          <label htmlFor="waste_cause" className={label}>{tr("Cause")} <span className="font-normal text-gray-500">{tr("(optional)")}</span></label>
+          <AppSelect id="waste_cause" value={form.loss_cause} onChange={(v) => set('loss_cause', v as FormState['loss_cause'])}
+            options={[{ value: '', label: tr("Not sure") }, ...LOSS_CAUSES.map((c) => ({ value: c.value, label: c.label }))]} />
+        </div>
 
-            {form.harvest_id && (
-              <fieldset>
-                <legend className={labelCls}>{tr("When was it lost?")} <span className="text-red-600">*</span></legend>
-                <div role="radiogroup" className="grid gap-2 sm:grid-cols-3">
-                  {LOSS_STAGES.map((s) => {
-                    const active = form.loss_stage === s.value
-                    return (
-                      <button key={s.value} type="button" role="radio" aria-checked={active} onClick={() => set('loss_stage', s.value)}
-                        className={`min-h-[44px] rounded-lg border px-3 py-2 text-left text-sm font-medium transition-colors ${
-                          active ? 'border-green-700 bg-green-50 text-green-900 ring-1 ring-green-700' : 'border-gray-200 bg-white text-gray-800 hover:border-gray-300'
-                        }`}>
-                        {s.label}
-                      </button>
-                    )
-                  })}
-                </div>
-                {stageChoice && <p className="mt-1.5 text-xs text-gray-500">{stageChoice.hint}</p>}
-              </fieldset>
-            )}
-          </Section>
+        {/* Handling, with the rule-based suggestion and its safety limits */}
+        <HandlingFields compact wasteType={form.waste_type} lossCause={form.loss_cause} classification="compostable"
+          notes={notesFor(form)} value={form.handling_method}
+          onChange={(v) => set('handling_method', v as FormState['handling_method'])}
+          labelCls={label} idPrefix="waste-handling" />
 
-          <Section title={tr("B. Quantity")}>
-            <div>
-              <label htmlFor="waste_qty" className={labelCls}>{tr("Waste quantity (kg)")} <span className="text-red-600">*</span></label>
-              <input id="waste_qty" type="number" inputMode="decimal" placeholder="0.00" min="0" step="0.01"
-                value={form.quantity_kg} onChange={e => set('quantity_kg', e.target.value)}
-                className={`${inputCls} tabular-nums`} />
-            </div>
-          </Section>
-
-          <Section title={tr("C. Handling")}>
-            <HandlingFields wasteType={form.waste_type} lossCause={form.loss_cause} classification="compostable"
-              notes={form.description} value={form.handling_method}
-              onChange={(v) => set('handling_method', v as FormState['handling_method'])}
-              labelCls={labelCls} idPrefix="waste-handling" />
-            <div>
-              <label htmlFor="waste_notes" className={labelCls}>{tr("Notes")} <span className="font-normal text-gray-500">{tr("(optional)")}</span></label>
-              <textarea id="waste_notes" placeholder={tr("Condition, smell, mould, where it was found")} rows={2}
-                value={form.description} onChange={e => set('description', e.target.value)}
-                className={`${inputCls} resize-none`} />
-            </div>
-          </Section>
-
-          {error && <ErrorNote>{error}</ErrorNote>}
-
-          <button type="submit" disabled={submitting} className={`${primaryBtn} w-full`}>
-            {submitting ? tr("Submitting…") : tr("Submit Waste Entry")}
+        {/* Batch, when it was lost, notes */}
+        <div>
+          <button type="button" onClick={() => setMore((m) => !m)} aria-expanded={more}
+            className="inline-flex items-center gap-1.5 rounded-full py-1 text-sm font-medium text-gray-800 hover:text-green-900">
+            {more ? <ChevronDown size={16} /> : <Plus size={16} />} {tr("Add batch or notes")}
           </button>
-        </form>
-      </WorkerPage>
+          {more && (
+            <div className="mt-3 space-y-4">
+              <div>
+                <label htmlFor="waste_batch" className={label}>{tr("Harvest batch")} <span className="font-normal text-gray-500">{tr("(optional)")}</span></label>
+                <SearchableSelect id="waste_batch" value={form.harvest_id}
+                  onChange={v => setForm(p => ({ ...p, harvest_id: v, loss_stage: v ? p.loss_stage : '' }))}
+                  emptyOptionLabel={tr("Not from a specific batch")} placeholder={tr("Not from a specific batch")}
+                  searchPlaceholder={tr("Search batch number or field")} loading={batchesLoading}
+                  noResultsText={tr("No batches match")}
+                  options={batches.map(h => ({
+                    value: String(h.id), label: h.batch_number, keywords: h.field_name,
+                    description: tr("{0} · {1} kg · {2}", h.field_name, h.quantity_kg.toLocaleString(), h.harvest_date),
+                  }))} />
+              </div>
+
+              {form.harvest_id && (
+                <fieldset>
+                  <legend className={label}>{tr("When was it lost?")} <span className="text-red-600">*</span></legend>
+                  <div role="radiogroup" className="flex flex-wrap gap-2">
+                    {LOSS_STAGES.map((st) => (
+                      <button key={st.value} type="button" role="radio" aria-checked={form.loss_stage === st.value}
+                        onClick={() => set('loss_stage', st.value)} className={chip(form.loss_stage === st.value)}>
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                  {stageChoice && <p className="mt-1.5 text-xs text-gray-500">{stageChoice.hint}</p>}
+                </fieldset>
+              )}
+
+              <div>
+                <label htmlFor="waste_notes" className={label}>{tr("Notes")} <span className="font-normal text-gray-500">{tr("(optional)")}</span></label>
+                <textarea id="waste_notes" placeholder={tr("Condition, smell, mould, where it was found")} rows={2}
+                  value={form.description} onChange={e => set('description', e.target.value)}
+                  className={`${inputCls} rounded-xl resize-none`} />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Save: at the bottom of the screen, above the tab bar */}
+        <div className="sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom))] xl:bottom-4 mt-auto space-y-2 bg-gray-50 pt-2 pb-1">
+          {error && <ErrorNote>{error}</ErrorNote>}
+          <button type="submit" disabled={submitting} className={`${pillPrimary} w-full`}>
+            {submitting ? tr("Saving…") : tr("Save waste record")}
+          </button>
+        </div>
+      </form>
     </WorkerLayout>
   )
 }

@@ -16,7 +16,8 @@ Sulur (seed stock) demo data is added only when the Sulur tables are empty.
 
 The demo data is created through the same services the API uses, so every batch has a
 grade breakdown (no legacy single-grade batches), a consistent traceability timeline,
-sorted-out waste records and transport allocations that respect available stock.
+sorted-out waste records and transport allocations that respect available stock. One
+extra batch is graded fruit by fruit and finished, for demonstrating per-fruit grading.
 """
 
 import sys
@@ -24,12 +25,15 @@ from datetime import date, datetime, time, timedelta
 
 from app.config import Base, SessionLocal, engine
 from app.models import (
-    AILog, BatchEvent, Harvest, HarvestGrade, MarketabilityPolicy, QualityTarget,
+    AILog, BatchEvent, FruitGrading, FruitGradingSession, Harvest, HarvestGrade, MarketabilityPolicy, QualityTarget,
     Schedule, SulurBatch, Transport, User, Waste,
 )
 from app.routers.sulur import ensure_sample_sulur_data
-from app.schemas import HarvestCreate, HarvestUpdate, TransportCreate, WasteCreate
+from app.schemas import (
+    CollectionConfirm, FruitBatchCreate, FruitGradeInput, HarvestCreate, HarvestUpdate, TransportCreate, WasteCreate,
+)
 from app.services.auth_service import create_user
+from app.services.fruit_grading_service import FruitGradingService
 from app.services.harvest_service import HarvestService
 from app.services.transport_service import TransportService
 from app.services.waste_service import WasteService
@@ -43,63 +47,82 @@ ACCOUNTS = [
 
 # One entry per harvest batch, oldest first so batch numbers follow harvest order.
 #   grades:      kg per grade (None = not graded yet); a single entry makes a one-grade batch
-#   sorted_out:  (kg, reason) unsellable fruit removed at sorting, logged as waste automatically
+#   sorted_out:  (kg, reason, loss cause) unsellable fruit removed at sorting, logged as grading-stage waste
 #   update:      follow-up change a few days later (status, spoilage)
-#   transports:  (driver, destination, vehicle, cargo kg, scheduled days ago, status, delivered days ago)
-#   waste:       extra waste logged by hand: (days ago, type, kg, classification, disposal, notes)
+#   transports:  buyer pickups (the farm's current practice) or farm deliveries, see PICKUP / DELIVERY below
+#   waste:       extra waste logged by hand: (days ago, type, kg, classification, disposal, loss cause, notes)
+#
+# Buyer names are sample data for demonstration, not real customers.
+SAMPLE_NOTE = "Sample data: demonstration buyer, not a real customer."
+
+
+def PICKUP(staff, buyer, cargo, scheduled_ago, status, collected_ago=None, collected_kg=None):
+    """Buyer collects at the farm: pending (scheduled) -> ready -> collected"""
+    return {"type": "buyer_pickup", "staff": staff, "buyer": f"{buyer} (sample)", "cargo": cargo,
+            "scheduled_ago": scheduled_ago, "status": status, "done_ago": collected_ago, "collected_kg": collected_kg}
+
+
+def DELIVERY(driver, destination, vehicle, cargo, scheduled_ago, status, delivered_ago=None):
+    """Farm delivers to a destination: pending -> in_transit -> delivered"""
+    return {"type": "farm_delivery", "staff": driver, "destination": destination, "vehicle": vehicle,
+            "cargo": cargo, "scheduled_ago": scheduled_ago, "status": status, "done_ago": delivered_ago}
+
+
 BATCHES = [
     {
         "worker": "arif", "days_ago": 16, "field": "Block A-1", "kg": 200, "ripeness": 8,
-        "grades": {"A": 120, "B": 55, "C": 15, "D": 5}, "sorted_out": (5, "damaged"),
+        "grades": {"A": 120, "B": 55, "C": 15, "D": 5}, "sorted_out": (5, "damaged", "rodent_attack"),
         "notes": "Good size and colour across the block",
         "update": {"days_ago": 15, "harvest_status": "processed", "spoilage_kg": 2},
         "transports": [
-            ("arif", "Seremban Distribution Centre", "NSA 3456", 180, 15, "delivered", 14),
+            # Delivered on the scheduled day (on time)
+            DELIVERY("arif", "Seremban Distribution Centre", "NSA 3456", 180, 15, "delivered", 15),
         ],
         "waste": [
-            (15, "rotten", 2, "compostable", "Compost pit", "Spoiled in storage before dispatch"),
-            (15, "unused_parts", 12, "recyclable", "Animal feed", "Crowns and peel from trimming"),
+            (15, "rotten", 2, "compostable", "Compost pit", "disease_decay", "Spoiled in storage before dispatch"),
+            (15, "unused_parts", 12, "recyclable", "Animal feed", "other_unknown", "Crowns and peel from trimming"),
         ],
     },
     {
         "worker": "ibrahim", "days_ago": 12, "field": "Block C-1", "kg": 120, "ripeness": 10,
-        "grades": {"D": 90}, "sorted_out": (30, "overripe"),
+        "grades": {"D": 90}, "sorted_out": (30, "overripe", "overripening"),
         "notes": "Harvest delayed by rain, most fruit overripe",
         "update": {"days_ago": 11, "harvest_status": "rejected"},
         "transports": [],
         "waste": [
-            (11, "unused_parts", 8, "recyclable", "Animal feed", "Crowns removed before disposal"),
+            (11, "unused_parts", 8, "recyclable", "Animal feed", "other_unknown", "Crowns removed before disposal"),
         ],
     },
     {
         "worker": "hazriq", "days_ago": 8, "field": "Block B-2", "kg": 150, "ripeness": 7,
-        "grades": {"B": 145}, "sorted_out": (5, "damaged"),
+        "grades": {"B": 145}, "sorted_out": (5, "damaged", "handling_damage"),
         "notes": "Uniform medium-size fruit, all Grade B",
         "update": {"days_ago": 7, "harvest_status": "processed", "spoilage_kg": 3},
         "transports": [
-            ("hazriq", "Kuala Lumpur Central Market", "WXY 1234", 120, 7, "delivered", 6),
+            # Partial collection: the buyer took 118 of the 120 kg planned; the rest returns to stock
+            PICKUP("hazriq", "Haykal", 120, 7, "collected", collected_ago=7, collected_kg=118),
         ],
         "waste": [
-            (7, "rotten", 3, "compostable", "Compost pit", "Spoilage found during packing"),
+            (7, "rotten", 3, "compostable", "Compost pit", "disease_decay", "Spoilage found during packing"),
         ],
     },
     {
         "worker": "arif", "days_ago": 5, "field": "Block B-1", "kg": 160, "ripeness": 8,
-        "grades": {"A": 90, "B": 45, "C": 15, "D": 6}, "sorted_out": (4, "damaged"),
+        "grades": {"A": 90, "B": 45, "C": 15, "D": 6}, "sorted_out": (4, "damaged", "rodent_attack"),
         "notes": None,
         "update": {"days_ago": 4, "harvest_status": "graded"},
         "transports": [
-            ("ibrahim", "Johor Bahru Fresh Produce Hub", "JHF 5678", 140, 0, "in_transit", None),
+            PICKUP("ibrahim", "Hazriq", 140, 0, "ready"),
         ],
         "waste": [],
     },
     {
         "worker": "ibrahim", "days_ago": 3, "field": "Block A-2", "kg": 180, "ripeness": 9,
-        "grades": {"A": 175}, "sorted_out": (5, "damaged"),
+        "grades": {"A": 175}, "sorted_out": (5, "damaged", "physical_damage"),
         "notes": "Premium all Grade A batch for wholesale buyer",
         "update": {"days_ago": 2, "harvest_status": "graded"},
         "transports": [
-            ("hazriq", "Penang Wholesale Market", "PEX 9012", 150, -1, "pending", None),
+            PICKUP("hazriq", "Aiman", 150, -1, "pending"),
         ],
         "waste": [],
     },
@@ -113,20 +136,44 @@ BATCHES = [
     },
 ]
 
+# A finished per-fruit (semi-automatic) grading batch, graded today so batch numbers stay in
+# harvest order. No total is typed: the harvested kg is the sum of these fruit, rejected included.
+# Grades are checked against the proposed rules in Settings (not yet confirmed by the farm).
+#   (weight kg, sunburn %, look 0-2, shape 0-2, severe defects, final grade chosen by the worker)
+FRUIT_BATCH = {
+    "worker": "hazriq", "field": "Block B-3", "notes": "Sample per-fruit grading batch for demonstration",
+    "fruit": [
+        (2.20, 3, 0, 0, [], "AA"),
+        (2.05, 5, 0, 0, [], "AA"),
+        (1.70, 8, 1, 0, [], "A"),
+        (1.55, 6, 1, 0, [], "B"),   # suggested A; the worker judged it B (suggested and final both kept)
+        (1.60, 12, 0, 0, [], "B"),  # sunburn over 10% keeps it out of A
+        (1.30, 10, 1, 1, [], "B"),
+        (1.00, 20, 2, 1, [], "C"),
+        (0.90, 15, 1, 1, [], "C"),
+        (0.70, 30, 2, 2, [], "D"),
+        (1.80, 0, 0, 0, ["rodent_bite"], "rejected"),  # logged as waste with loss cause Rodent Attack
+    ],
+}
+
 # (worker, days from today, task type, priority, status, details)
 SCHEDULES = [
     ("arif", -5, "sorting_grading", "high", "completed", "Sort and grade Block B-1 harvest"),
     ("ibrahim", -3, "inspection", "medium", "completed", "Quality inspection - Block A-2 batch"),
     ("hazriq", 0, "sorting_grading", "high", "in_progress", "Sort and grade Block A-3 harvest"),
-    ("ibrahim", 0, "transport", "high", "in_progress", "Deliver Block B-1 batch to Johor Bahru"),
-    ("arif", 0, "packaging", "medium", "pending", "Pack Block A-2 batch for Penang"),
-    ("hazriq", 1, "transport_preparation", "medium", "pending", "Load lorry PEX 9012 for Penang"),
-    ("hazriq", 1, "transport", "high", "pending", "Deliver Block A-2 batch to Penang Wholesale Market"),
+    ("ibrahim", 0, "pickup_preparation", "high", "in_progress",
+     "Hand over Block B-1 batch (140 kg) to sample buyer Hazriq at the collection point"),
+    ("arif", 0, "packaging", "medium", "pending", "Pack Block A-2 batch for sample buyer Aiman's pickup"),
+    ("hazriq", 1, "pickup_preparation", "medium", "pending",
+     "Stage 150 kg of Block A-2 crates at the collection point for Aiman"),
+    ("hazriq", 1, "pickup_preparation", "high", "pending",
+     "Hand over Block A-2 batch to sample buyer Aiman and confirm the collected quantity"),
     ("arif", 2, "waste_handling", "low", "pending", "Move rejected Block C-1 fruit to compost"),
 ]
 
 # Post-harvest tables, children first so foreign keys never block a delete
-POSTHARVEST_TABLES = [BatchEvent, HarvestGrade, Waste, Schedule, Transport, AILog, Harvest, MarketabilityPolicy]
+POSTHARVEST_TABLES = [BatchEvent, HarvestGrade, FruitGrading, FruitGradingSession, Waste, Schedule, Transport, AILog,
+                      Harvest, MarketabilityPolicy]
 
 
 def _at(day: date, hour: int) -> datetime:
@@ -164,7 +211,7 @@ def seed_postharvest(db, users) -> None:
     for b in BATCHES:
         worker = users[b["worker"]]
         harvest_day = today - timedelta(days=b["days_ago"])
-        sorted_kg, reason = b["sorted_out"] or (None, None)
+        sorted_kg, reason, cause = b["sorted_out"] or (None, None, None)
 
         harvest = step(_at(harvest_day, 9), lambda: HarvestService.create_harvest(db, HarvestCreate(
             field_name=b["field"],
@@ -175,9 +222,23 @@ def seed_postharvest(db, users) -> None:
             grades=b["grades"],
             non_marketable_kg=sorted_kg,
             non_marketable_reason=reason,
+            log_rejected_as_waste=False,  # logged below with its loss cause instead
         ), worker.id))
         harvest.created_at = _at(harvest_day, 9)
         db.commit()
+
+        if sorted_kg:
+            # Grading-stage waste only explains the rejection already on the batch; no extra deduction
+            step(_at(harvest_day, 9), lambda: WasteService.create_waste(db, WasteCreate(
+                harvest_id=harvest.id,
+                waste_type=reason,
+                quantity_kg=sorted_kg,
+                waste_date=harvest_day,
+                classification="compostable",
+                loss_cause=cause,
+                loss_stage="grading",
+                notes=f"Damaged / rejected fruit sorted out at grading of batch {harvest.batch_number}.",
+            ), worker.id))
 
         if b["update"]:
             update = dict(b["update"])
@@ -186,33 +247,50 @@ def seed_postharvest(db, users) -> None:
                 db, harvest.id, HarvestUpdate(**update), users["admin"].id
             ))
 
-        for driver, destination, vehicle, cargo, days_ago, status, delivered_ago in b["transports"]:
-            scheduled = today - timedelta(days=days_ago)
+        for t in b["transports"]:
+            staff = users[t["staff"]]
+            pickup = t["type"] == "buyer_pickup"
+            scheduled = today - timedelta(days=t["scheduled_ago"])
             # Booked the day before it was scheduled, never in the future
             booked = min(scheduled - timedelta(days=1), today)
             transport = step(_at(booked, 14), lambda: TransportService.create_transport(db, TransportCreate(
+                arrangement_type=t["type"],
                 harvest_id=harvest.id,
-                driver_id=users[driver].id,
-                destination=destination,
-                vehicle_number=vehicle,
+                driver_id=staff.id,  # pickup: farm staff handing over; delivery: driver
+                buyer_name=t.get("buyer"),
+                destination=t.get("destination", ""),
+                vehicle_number=t.get("vehicle", ""),
                 scheduled_date=scheduled,
-                cargo_weight_kg=cargo,
+                cargo_weight_kg=t["cargo"],
                 status="pending",
+                notes=SAMPLE_NOTE if pickup else None,
             ), users["admin"].id))
-            # Walk the delivery through its statuses so each one appears on the batch timeline
-            if status in ("in_transit", "delivered"):
-                step(_at(scheduled, 8), lambda: TransportService.update_transport_status(
-                    db, transport.id, "in_transit", users[driver].id
-                ))
-            if status == "delivered":
-                delivered = today - timedelta(days=delivered_ago)
-                step(_at(delivered, 15), lambda: TransportService.update_transport_status(
-                    db, transport.id, "delivered", users[driver].id
-                ))
-                transport.actual_delivery = delivered
-                db.commit()
+            # Walk each arrangement through its statuses so every step appears on the batch timeline
+            if pickup:
+                if t["status"] in ("ready", "collected"):
+                    step(_at(scheduled, 8), lambda: TransportService.update_transport_status(
+                        db, transport.id, "ready", staff.id
+                    ))
+                if t["status"] == "collected":
+                    collected_at = _at(today - timedelta(days=t["done_ago"]), 10)
+                    step(collected_at, lambda: TransportService.confirm_collection(
+                        db, transport.id, CollectionConfirm(actual_quantity_kg=t["collected_kg"], collected_at=collected_at),
+                        staff.id,
+                    ))
+            else:
+                if t["status"] in ("in_transit", "delivered"):
+                    step(_at(scheduled, 8), lambda: TransportService.update_transport_status(
+                        db, transport.id, "in_transit", staff.id
+                    ))
+                if t["status"] == "delivered":
+                    delivered = today - timedelta(days=t["done_ago"])
+                    step(_at(delivered, 15), lambda: TransportService.update_transport_status(
+                        db, transport.id, "delivered", staff.id
+                    ))
+                    transport.actual_delivery = delivered
+                    db.commit()
 
-        for days_ago, waste_type, kg_, classification, disposal, notes in b["waste"]:
+        for days_ago, waste_type, kg_, classification, disposal, cause, notes in b["waste"]:
             day = today - timedelta(days=days_ago)
             step(_at(day, 16), lambda: WasteService.create_waste(db, WasteCreate(
                 harvest_id=harvest.id,
@@ -221,8 +299,26 @@ def seed_postharvest(db, users) -> None:
                 waste_date=day,
                 classification=classification,
                 disposal_method=disposal,
+                loss_cause=cause,
                 notes=notes,
             ), worker.id))
+
+    # Per-fruit batch: created with its first fruit, graded one by one, then finished, all through
+    # FruitGradingService, so grade totals, the rodent-bite waste record and the timeline are consistent
+    fb = FRUIT_BATCH
+    grader = users[fb["worker"]]
+    fruit_inputs = [FruitGradeInput(weight_kg=w, sunburn_percent=s, look_level=lk, shape_level=sh, defects=d, final_grade=g)
+                    for w, s, lk, sh, d, g in fb["fruit"]]
+    state = step(_at(today, 8), lambda: FruitGradingService.create_batch(db, FruitBatchCreate(
+        field_name=fb["field"], harvest_date=today, notes=fb["notes"], first_fruit=fruit_inputs[0],
+    ), grader.id))
+    fruit_batch_id = state["batch_id"]
+    for f in fruit_inputs[1:]:
+        step(_at(today, 9), lambda: FruitGradingService.add_fruit(db, fruit_batch_id, f, grader.id))
+    step(_at(today, 10), lambda: FruitGradingService.finish(db, fruit_batch_id, grader.id))
+    fruit_batch = db.query(Harvest).filter(Harvest.id == fruit_batch_id).first()
+    fruit_batch.created_at = _at(today, 8)
+    db.commit()
 
     for worker, offset, task_type, priority, status, details in SCHEDULES:
         db.add(Schedule(
@@ -236,7 +332,7 @@ def seed_postharvest(db, users) -> None:
     db.commit()
 
     print(
-        f"Seeded {len(BATCHES)} harvest batches, "
+        f"Seeded {len(BATCHES) + 1} harvest batches (1 graded fruit by fruit), "
         f"{db.query(Transport).count()} transports, {db.query(Waste).count()} waste records, "
         f"{db.query(BatchEvent).count()} timeline events and {len(SCHEDULES)} tasks."
     )

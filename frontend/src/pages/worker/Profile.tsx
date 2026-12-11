@@ -5,7 +5,7 @@ import {
   CheckCircle2, Trophy, Zap, Leaf, PackageCheck,
 } from 'lucide-react'
 import WorkerLayout from '../../components/layout/WorkerLayout'
-import { ErrorNote, ListHeading, WorkerPage, cardCls } from '../../components/worker/ui'
+import { ErrorNote, ListHeading, WorkerScreen, roundCard as cardCls } from '../../components/worker/ui'
 import { authService } from '../../services/auth'
 import { apiClient, apiErrorMessage } from '../../services/api'
 import { UserStats } from '../../types'
@@ -88,12 +88,12 @@ export default function Profile() {
 
   return (
     <WorkerLayout>
-      <WorkerPage title={tr("Profile")}>
+      <WorkerScreen title={tr("Profile")} subtitle={tr("Your account and progress")}>
 
         {/* Profile card */}
-        <div className="bg-green-800 rounded-xl p-5 text-white">
+        <div className={`${cardCls} p-5`}>
           <div className="flex items-start gap-4">
-            <div className="w-14 h-14 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+            <div className="w-14 h-14 rounded-full bg-green-900 flex items-center justify-center shrink-0">
               <UserCircle size={30} strokeWidth={1.5} className="text-white" />
             </div>
             <div className="flex-1 min-w-0">
@@ -104,34 +104,34 @@ export default function Profile() {
                   onChange={e => setName(e.target.value)}
                   onBlur={saveName}
                   onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()}
-                  className="bg-white/20 text-white placeholder-white/50 rounded-lg px-3 py-1 text-base font-bold w-full outline-none border border-white/30"
+                  className="rounded-lg border border-gray-300 px-3 py-1 text-base font-bold text-gray-900 w-full outline-none focus:ring-2 focus:ring-green-600"
                 />
               ) : (
                 <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-bold leading-tight truncate">{name}</h2>
-                  <button onClick={() => setEditing(true)} className="text-white/70 hover:text-white" title={tr("Edit name")}>
+                  <h2 className="text-lg font-bold leading-tight text-gray-900 truncate">{name}</h2>
+                  <button onClick={() => setEditing(true)} className="text-gray-500 hover:text-gray-900" title={tr("Edit name")}>
                     <Edit3 size={14} />
                   </button>
                 </div>
               )}
-              <p className="text-green-100 text-xs mt-0.5">@{user?.username}</p>
+              <p className="text-gray-500 text-xs mt-0.5">@{user?.username}</p>
               <div className="flex items-center gap-1.5 mt-2">
-                <Shield size={12} className="text-green-200" />
-                <span className="text-[11px] text-green-100 uppercase font-semibold tracking-wide">
+                <Shield size={12} className="text-green-700" />
+                <span className="text-[11px] text-green-800 uppercase font-semibold tracking-wide">
                   {user?.role === 'admin' ? tr("Administrator") : tr("Field Worker")}
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="mt-4 pt-4 border-t border-white/20 grid grid-cols-2 gap-3">
+          <div className="mt-4 pt-4 border-t border-gray-100 grid grid-cols-2 gap-3">
             <div>
-              <p className="text-[10px] text-green-200 uppercase tracking-wide">{tr("Employee ID")}</p>
-              <p className="text-sm font-mono font-semibold mt-0.5">{tr("WRK-{0}", String(user?.id ?? 0).padStart(3, '0'))}</p>
+              <p className="text-[10px] text-gray-500 uppercase tracking-wide">{tr("Employee ID")}</p>
+              <p className="text-sm font-mono font-semibold text-gray-900 mt-0.5">{tr("WRK-{0}", String(user?.id ?? 0).padStart(3, '0'))}</p>
             </div>
             <div>
-              <p className="text-[10px] text-green-200 uppercase tracking-wide">{tr("Member Since")}</p>
-              <p className="text-sm font-semibold mt-0.5">{memberSince}</p>
+              <p className="text-[10px] text-gray-500 uppercase tracking-wide">{tr("Member Since")}</p>
+              <p className="text-sm font-semibold text-gray-900 mt-0.5">{memberSince}</p>
             </div>
           </div>
         </div>
@@ -165,7 +165,7 @@ export default function Profile() {
             {achievements.map(a => (
               <div
                 key={a.label}
-                className={`rounded-xl border p-3.5 ${
+                className={`rounded-2xl border p-3.5 ${
                   a.earned ? 'bg-green-50 border-green-200' : 'bg-white border-gray-200'
                 }`}
               >
@@ -182,7 +182,7 @@ export default function Profile() {
         {/* Quick links */}
         <div className={`${cardCls} overflow-hidden`}>
           {[
-            { icon: <Calendar size={16} strokeWidth={1.75} className="text-gray-600" />, label: tr("My Schedule"), path: '/my-schedule' },
+            { icon: <Calendar size={16} strokeWidth={1.75} className="text-gray-600" />, label: tr("My Tasks"), path: '/my-tasks' },
             { icon: <Sprout size={16} strokeWidth={1.75} className="text-gray-600" />,   label: tr("My Harvest & Waste Records"), path: '/my-records' },
           ].map(link => (
             <button
@@ -200,13 +200,13 @@ export default function Profile() {
         {/* Logout */}
         <button
           onClick={handleLogout}
-          className="w-full flex items-center justify-center gap-2 py-3 bg-white text-red-700 rounded-lg font-semibold text-sm hover:bg-red-50 transition-colors border border-red-200"
+          className="w-full flex min-h-[48px] items-center justify-center gap-2 bg-white text-red-700 rounded-full font-semibold text-sm hover:bg-red-50 transition-colors border border-red-200"
         >
           <LogOut size={16} strokeWidth={1.75} />
           {tr("Sign Out")}
         </button>
 
-      </WorkerPage>
+      </WorkerScreen>
     </WorkerLayout>
   )
 }

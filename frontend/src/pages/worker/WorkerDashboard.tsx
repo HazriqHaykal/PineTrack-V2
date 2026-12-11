@@ -1,14 +1,13 @@
-import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import {
-  CalendarCheck, CheckCircle2, ChevronRight, ClipboardCheck, Clock, PackageOpen, PlayCircle, Recycle, Sprout, Truck,
-} from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { CalendarDays, CalendarX2, CheckCircle2, List, PackageOpen } from 'lucide-react'
 import WorkerLayout from '../../components/layout/WorkerLayout'
-import { ErrorNote, EmptyState, ICON_STROKE, ListHeading, StatTile, WorkerPage, cardCls } from '../../components/worker/ui'
+import { ErrorNote, EmptyState, GreenHeader, ICON_STROKE, PillTabs, pillPrimary, pillSecondary, roundCard } from '../../components/worker/ui'
 import {
-  OverdueBadge, PriorityBadge, TASK_STATUS_META, TaskStatusBadge, byDateTime, formatDay, formatTime, isOverdue, taskLabel, taskTitle,
+  OverdueBadge, PriorityBadge, TaskStatusBadge, byDateTime, formatDay, formatTime, isOpen, isOverdue, taskLabel, taskTitle,
 } from '../../components/schedule/taskMeta'
-import { TaskLinks } from '../../components/schedule/TaskDetailsDialog'
+import MonthCalendar from '../../components/schedule/MonthCalendar'
+import TaskDetailsDialog, { TaskLinks } from '../../components/schedule/TaskDetailsDialog'
 import CompleteTaskDialog from '../../components/schedule/CompleteTaskDialog'
 import { useFarmToday } from '../../hooks/useFarmToday'
 import { authService } from '../../services/auth'
@@ -16,6 +15,13 @@ import { apiClient, apiErrorMessage } from '../../services/api'
 import { Schedule } from '../../types'
 
 import { tr } from '../../i18n'
+
+/**
+ * My Tasks: the worker's single task page (My Schedule was merged into it).
+ * Tabs Today / Upcoming / Done with counts; overdue work heads the Today tab.
+ * A Calendar button switches to the month view on the same page.
+ */
+
 /** Page where the work for each task type is recorded */
 const TYPE_PATH: Record<string, string> = {
   harvest:               '/harvest-entry',
@@ -26,15 +32,16 @@ const TYPE_PATH: Record<string, string> = {
   waste_handling:        '/waste-submit',
 }
 
-const QUICK_ACTIONS = [
-  { label: tr("New Harvest"), hint: tr("Record and grade a batch"), icon: Sprout,  path: '/harvest-entry' },
-  { label: tr("Collections & Deliveries"), hint: tr("Pickups and deliveries"), icon: Truck, path: '/transport-update' },
-  { label: tr("Log Waste"),   hint: tr("Record unusable produce"),  icon: Recycle, path: '/waste-submit' },
-]
+const card = roundCard
+
+type Tab = 'today' | 'upcoming' | 'done'
 
 function greetingFor(hour: number) {
   return tr(hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening')
 }
+
+/** Newest first, for the Done tab */
+const newestFirst = (a: Schedule, b: Schedule) => -byDateTime(a, b)
 
 export default function WorkerDashboard() {
   const navigate = useNavigate()
@@ -43,32 +50,37 @@ export default function WorkerDashboard() {
   const [tasks, setTasks] = useState<Schedule[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [tab, setTab] = useState<Tab>('today')
+  const [calendar, setCalendar] = useState(false)
+  const [month, setMonth] = useState(() => today.slice(0, 7))
+  const [selectedDay, setSelectedDay] = useState(today)
+  const [viewing, setViewing] = useState<Schedule | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
   const [completing, setCompleting] = useState<Schedule | null>(null)
+  const [doneMsg, setDoneMsg] = useState<string | null>(null)
 
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
+      // Only tasks assigned to the signed-in worker are returned
       const data = await apiClient.getMySchedule()
-      // Today's tasks, plus anything older that is still open
-      setTasks(data.schedules.filter(t =>
-        t.status !== 'cancelled' &&
-        (t.assigned_date === today || isOverdue(t, today))
-      ).sort(byDateTime))
+      setTasks(data.schedules.filter((t) => t.status !== 'cancelled'))
       setError('')
     } catch (err) {
       setError(apiErrorMessage(err, tr("Could not load your tasks.")))
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
 
-  useEffect(() => { load() }, [today])
+  useEffect(() => { load() }, [load, today])
 
+  // Start (when pending), then open the page where the work is recorded. Opening records nothing by itself.
   const startTask = async (task: Schedule) => {
     if (task.status === 'pending') {
       setBusyId(task.id)
       try {
         await apiClient.startTask(task.id)
+        setViewing(null)
         await load()
       } catch (err) {
         setError(apiErrorMessage(err, tr("Could not update the task.")))
@@ -77,139 +89,154 @@ export default function WorkerDashboard() {
         setBusyId(null)
       }
     }
-    // Opening the related page never records anything by itself
     const path = TYPE_PATH[task.task_type]
     if (path) navigate(path)
   }
-
-  const counts = {
-    pending: tasks.filter(t => t.status === 'pending').length,
-    in_progress: tasks.filter(t => t.status === 'in_progress').length,
-    completed: tasks.filter(t => t.status === 'completed').length,
+  const complete = (task: Schedule) => { setViewing(null); setCompleting(task) }
+  const completed = (task: Schedule) => {
+    setCompleting(null)
+    setDoneMsg(tr("{0} marked completed", taskTitle(task)))
+    window.setTimeout(() => setDoneMsg(null), 4000)
+    load()
   }
-  const open = counts.pending + counts.in_progress
+
+  // Overdue first (server rule: Asia/Kuala_Lumpur, honouring complete-by times), then today's open work
+  const overdue = tasks.filter((t) => isOverdue(t, today)).sort(byDateTime)
+  const todays = tasks.filter((t) => t.assigned_date === today && isOpen(t) && !isOverdue(t, today)).sort(byDateTime)
+  const upcoming = tasks.filter((t) => isOpen(t) && t.assigned_date > today && !isOverdue(t, today)).sort(byDateTime)
+  const done = tasks.filter((t) => t.status === 'completed').sort(newestFirst)
+  const openToday = overdue.length + todays.length
+  const dayTasks = tasks.filter((t) => t.assigned_date === selectedDay).sort(byDateTime)
   const name = user?.full_name || user?.username || tr("Worker")
+
+  /** "Today", or the day for other dates */
+  const dayText = (d: string) => (d === today ? tr("Today") : formatDay(d, { weekday: 'short', day: 'numeric', month: 'short' }))
+
+  const taskCard = (task: Schedule) => {
+    const isDone = task.status === 'completed'
+    const late = isOverdue(task, today)
+    const path = TYPE_PATH[task.task_type]
+    const title = taskTitle(task)
+    const type = taskLabel(task.task_type)
+    return (
+      <li key={task.id} className={`${card} p-4 ${isDone ? 'opacity-70' : ''}`}>
+        <button type="button" onClick={() => setViewing(task)}
+          className="block w-full text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600">
+          <div className="flex items-start justify-between gap-3">
+            <p className={`text-base font-bold leading-snug ${isDone ? 'text-gray-500 line-through' : 'text-gray-900'}`}>{title}</p>
+            <p className={`shrink-0 text-right text-xs tabular-nums ${late ? 'font-semibold text-red-700' : 'text-gray-500'}`}>
+              {dayText(task.assigned_date)}
+              {(task.scheduled_time || task.due_time) && (
+                <span className="block">
+                  {task.scheduled_time && formatTime(task.scheduled_time)}
+                  {task.due_time && `${task.scheduled_time ? ' · ' : ''}${tr("by {0}", formatTime(task.due_time))}`}
+                </span>
+              )}
+            </p>
+          </div>
+          {title !== type && <p className="text-xs text-gray-500">{type}</p>}
+          {task.details && <p className="mt-1 text-sm text-gray-700 line-clamp-2 break-words">{task.details}</p>}
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {late && <OverdueBadge />}
+            <PriorityBadge priority={task.priority} />
+            {task.status !== 'pending' && <TaskStatusBadge status={task.status} />}
+          </div>
+        </button>
+        <div className="mt-1.5"><TaskLinks task={task} /></div>
+
+        {!isDone && (
+          <div className="mt-3 flex gap-2">
+            {(task.status === 'pending' || path) && (
+              <button onClick={() => startTask(task)} disabled={busyId === task.id} className={pillSecondary}>
+                {task.status === 'pending' ? tr("Start") : tr("Open")}
+              </button>
+            )}
+            <button onClick={() => complete(task)} disabled={busyId === task.id} className={`${pillPrimary} flex-1 text-sm`}>
+              {busyId === task.id ? tr("Saving…") : tr("Mark as completed")}
+            </button>
+          </div>
+        )}
+      </li>
+    )
+  }
+
+  const listed = tab === 'today' ? [...overdue, ...todays] : tab === 'upcoming' ? upcoming : done
 
   return (
     <WorkerLayout>
-      <WorkerPage title={tr("My Tasks")} subtitle={formatDay(today, { weekday: 'long', day: 'numeric', month: 'long' })}>
-
-        {/* Greeting */}
-        <section className="rounded-xl bg-green-800 px-5 py-4 text-white">
-          <p className="text-sm text-green-100">{greetingFor(new Date().getHours())},</p>
-          <p className="text-lg font-semibold leading-snug truncate">{name}</p>
-          <p className="mt-2 flex items-center gap-1.5 text-sm text-green-50">
-            <CalendarCheck size={15} strokeWidth={ICON_STROKE} />
+      {/* Greeting: continues the green top bar on phones and tablets */}
+      <GreenHeader title={`${greetingFor(new Date().getHours())}, ${name}`}>
+            {formatDay(today, { weekday: 'long', day: 'numeric', month: 'long' })}
+            {' · '}
             {loading ? tr("Checking your tasks…")
-              : open === 0 ? tr("Nothing left to do today")
-              : tr("{0} task{1} still to do today", open, open === 1 ? '' : 's')}
-          </p>
-        </section>
+              : openToday === 0 ? tr("Nothing left to do today")
+              : openToday === 1 ? tr("1 task to do") : tr("{0} tasks to do", openToday)}
+      </GreenHeader>
 
-        {/* Summary */}
-        <div className="grid grid-cols-3 gap-3">
-          {(['pending', 'in_progress', 'completed'] as const).map((s) => (
-            <StatTile key={s} label={s === 'completed' ? tr("Done") : TASK_STATUS_META[s].label}
-              value={loading ? '—' : counts[s]} dot={TASK_STATUS_META[s].dot} />
-          ))}
-        </div>
-
-        {/* Quick actions */}
-        <div>
-          <ListHeading>{tr("Quick Actions")}</ListHeading>
-          <div className="grid grid-cols-3 gap-3">
-            {QUICK_ACTIONS.map(({ label, hint, icon: Icon, path }) => (
-              <Link key={path} to={path}
-                className={`${cardCls} flex flex-col items-center gap-2 px-2 py-3.5 text-center transition-colors hover:border-green-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 sm:flex-row sm:text-left sm:px-4`}>
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-800">
-                  <Icon size={20} strokeWidth={ICON_STROKE} />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-gray-900 leading-tight">{label}</span>
-                  <span className="hidden sm:block text-xs text-gray-500 truncate">{hint}</span>
-                </span>
-              </Link>
-            ))}
+      <div className="mx-auto w-full max-w-3xl px-4 sm:px-6 py-5 space-y-5">
+        {/* Heading and Calendar */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-gray-900">{calendar ? tr("Calendar") : tr("My tasks")}</h2>
+            <button type="button" onClick={() => setCalendar((c) => !c)} aria-pressed={calendar}
+              className={`${pillSecondary} h-10 min-h-0`}>
+              {calendar
+                ? <><List size={15} strokeWidth={ICON_STROKE} /> {tr("List")}</>
+                : <><CalendarDays size={15} strokeWidth={ICON_STROKE} /> {tr("Calendar")}</>}
+            </button>
           </div>
-        </div>
 
-        {/* Today's tasks */}
-        <div>
-          <ListHeading action={
-            <Link to="/my-schedule" className="inline-flex items-center gap-0.5 text-sm font-medium text-green-800 hover:underline">
-              {tr("Full schedule")} <ChevronRight size={15} />
-            </Link>
-          }>
-            {tr("Today's Tasks")}
-          </ListHeading>
-
-          {error && <div className="mb-3"><ErrorNote>{error}</ErrorNote></div>}
-
-          {loading ? (
-            <p className="py-8 text-center text-sm text-gray-500">{tr("Loading tasks…")}</p>
-          ) : tasks.length === 0 ? (
-            <EmptyState icon={PackageOpen} title={tr("No tasks for today")}
-              body={tr("When your supervisor assigns you work, it will appear here. You can still record a harvest or log waste above.")} />
-          ) : (
-            <ul className="space-y-3">
-              {tasks.map(task => {
-                const done = task.status === 'completed'
-                const late = isOverdue(task, today)
-                const path = TYPE_PATH[task.task_type]
-                return (
-                  <li key={task.id} className={`${cardCls} overflow-hidden ${done ? 'opacity-70' : ''}`}>
-                    <div className="flex items-start gap-3 px-4 pt-3.5 pb-3">
-                      <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-600">
-                        {done ? <CheckCircle2 size={18} strokeWidth={ICON_STROKE} className="text-green-700" />
-                          : <ClipboardCheck size={18} strokeWidth={ICON_STROKE} />}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <p className={`text-base sm:text-sm font-semibold ${done ? 'text-gray-500 line-through' : 'text-gray-900'}`}>
-                            {taskTitle(task)}
-                          </p>
-                          <PriorityBadge priority={task.priority} />
-                        </div>
-                        <p className="text-xs text-gray-500">{taskLabel(task.task_type)}</p>
-                        {task.details && <p className="mt-1 text-sm text-gray-600 line-clamp-2 break-words">{task.details}</p>}
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-gray-500">
-                          <TaskStatusBadge status={task.status} />
-                          {late && <OverdueBadge />}
-                          <span className="inline-flex items-center gap-1">
-                            <Clock size={12} strokeWidth={ICON_STROKE} />
-                            {late && task.assigned_date !== today ? formatDay(task.assigned_date, { day: 'numeric', month: 'short' })
-                              : task.scheduled_time ? formatTime(task.scheduled_time) : tr("Any time today")}
-                            {task.due_time && ` · ${tr("by {0}", formatTime(task.due_time))}`}
-                          </span>
-                        </div>
-                        <div className="mt-1.5"><TaskLinks task={task} /></div>
-                      </div>
-                    </div>
-
-                    {!done && (
-                      <div className="flex gap-2 border-t border-gray-100 px-4 py-2.5">
-                        {(task.status === 'pending' || path) && (
-                          <button onClick={() => startTask(task)} disabled={busyId === task.id}
-                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60">
-                            <PlayCircle size={15} strokeWidth={ICON_STROKE} />
-                            {task.status === 'pending' ? tr("Start") : tr("Open")}
-                          </button>
-                        )}
-                        <button onClick={() => setCompleting(task)} disabled={busyId === task.id}
-                          className="flex-1 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-green-700 px-3 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:opacity-60">
-                          <CheckCircle2 size={15} strokeWidth={2} /> {busyId === task.id ? tr("Saving…") : tr("Mark as Completed")}
-                        </button>
-                      </div>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
+          {!calendar && (
+            <PillTabs<Tab> label={tr("Which tasks")} value={tab} onChange={setTab} options={[
+              { value: 'today', label: tr("Today"), count: loading ? 0 : openToday },
+              { value: 'upcoming', label: tr("Upcoming"), count: loading ? 0 : upcoming.length },
+              { value: 'done', label: tr("Done"), count: loading ? 0 : done.length },
+            ]} />
           )}
         </div>
-      </WorkerPage>
-      <CompleteTaskDialog task={completing} onClose={() => setCompleting(null)}
-        onDone={() => { setCompleting(null); load() }} />
+
+        {error && <ErrorNote>{error}</ErrorNote>}
+
+        {loading ? (
+          <p className="py-8 text-center text-sm text-gray-500">{tr("Loading tasks…")}</p>
+        ) : calendar ? (
+          <div className="space-y-4">
+            <div className={`${card} p-3`}>
+              <MonthCalendar compact tasks={tasks} today={today} month={month} onMonthChange={setMonth}
+                selected={selectedDay} onSelect={setSelectedDay} />
+            </div>
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-gray-600 mb-2">
+                {selectedDay === today ? tr("Today") : formatDay(selectedDay, { weekday: 'long', day: 'numeric', month: 'short' })}
+              </p>
+              {dayTasks.length === 0
+                ? <p className={`${card} p-6 text-center text-sm text-gray-500`}>{tr("No tasks on this day.")}</p>
+                : <ul className="space-y-3">{dayTasks.map(taskCard)}</ul>}
+            </div>
+          </div>
+        ) : listed.length === 0 ? (
+          <EmptyState icon={tab === 'today' ? PackageOpen : tab === 'done' ? CheckCircle2 : CalendarX2}
+            title={tab === 'today' ? tr("No tasks for today") : tab === 'upcoming' ? tr("No upcoming tasks") : tr("No completed tasks yet")}
+            body={tr("Tasks your supervisor assigns to you will appear here.")}
+            action={tab === 'today' ? (
+              <button onClick={() => setTab('upcoming')} className="text-sm font-medium text-green-800 hover:underline">{tr("See upcoming tasks")}</button>
+            ) : undefined} />
+        ) : (
+          <ul className="space-y-3">{listed.map(taskCard)}</ul>
+        )}
+      </div>
+
+      <TaskDetailsDialog task={viewing} today={today} onClose={() => setViewing(null)}
+        worker={{ onStart: startTask, onComplete: complete }} busy={viewing ? busyId === viewing.id : false} />
+
+      <CompleteTaskDialog task={completing} onClose={() => setCompleting(null)} onDone={completed} />
+
+      {/* Above the fixed bottom navigation on phones */}
+      {doneMsg && (
+        <div role="status" className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] xl:bottom-6 left-1/2 -translate-x-1/2 z-[60] rounded-xl bg-gray-900 px-4 py-3 text-sm text-white shadow-lg">
+          {doneMsg}
+        </div>
+      )}
     </WorkerLayout>
   )
 }

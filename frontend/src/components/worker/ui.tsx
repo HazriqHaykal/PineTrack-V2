@@ -46,6 +46,98 @@ export function WorkerPage({ title, subtitle, actions, children, narrow }: {
   )
 }
 
+/**
+ * Green title band that continues the worker top bar on phones and tablets
+ * (a rounded card on wide screens, where the sidebar is shown instead).
+ */
+export function GreenHeader({ title, children, actions, above }: {
+  title: React.ReactNode
+  children?: React.ReactNode
+  /** Buttons on the right, styled for the green band (see onGreenBtn) */
+  actions?: React.ReactNode
+  /** A small line above the title, e.g. a back link */
+  above?: React.ReactNode
+}) {
+  return (
+    // -mt-px tucks the band 1 px under the sticky top bar, so no hairline seam shows at fractional display scaling
+    <section data-green-header className="-mt-px bg-green-900 px-5 pb-6 pt-[calc(0.5rem+1px)] text-white rounded-b-3xl xl:mx-auto xl:mt-6 xl:max-w-3xl xl:rounded-3xl xl:pt-5">
+      <div className="mx-auto max-w-3xl">
+        {above && <div className="mb-1 text-sm text-green-100">{above}</div>}
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-xl font-bold leading-snug truncate">{title}</h1>
+            {children && <p className="mt-0.5 text-sm text-green-100">{children}</p>}
+          </div>
+          {actions && <div className="flex shrink-0 gap-2">{actions}</div>}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/**
+ * Worker page in the green-header style (My Tasks, Collections, Log waste,
+ * New harvest, My records, Profile). WorkerPage is kept as it was for the
+ * pages that still use it.
+ */
+export function WorkerScreen({ title, subtitle, actions, above, narrow, children }: {
+  title: React.ReactNode
+  subtitle?: React.ReactNode
+  actions?: React.ReactNode
+  above?: React.ReactNode
+  narrow?: boolean
+  children: React.ReactNode
+}) {
+  return (
+    <>
+      <GreenHeader title={title} actions={actions} above={above}>{subtitle}</GreenHeader>
+      <div className={`mx-auto w-full ${narrow ? 'max-w-xl' : 'max-w-3xl'} px-4 sm:px-6 py-5 space-y-5`}>{children}</div>
+    </>
+  )
+}
+
+/** Worker green-header style: rounded cards, pill buttons and chips */
+export const roundCard = 'rounded-2xl border border-gray-200 bg-white shadow-sm'
+export const pillPrimary =
+  'inline-flex min-h-[48px] items-center justify-center gap-2 rounded-full bg-green-800 px-5 text-base font-bold text-white ' +
+  'hover:bg-green-900 transition-colors disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 focus-visible:ring-offset-2'
+export const pillSecondary =
+  'inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-green-800 bg-white px-4 text-sm font-semibold text-green-900 ' +
+  'hover:bg-green-50 transition-colors disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600'
+/** The one button style on the green header band (My Records, Log Harvested Sulur, Finish) */
+export const onGreenBtn =
+  'inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-semibold text-green-900 ' +
+  'hover:bg-green-50 transition-colors disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f29b38]'
+export const chipCls = (on: boolean) =>
+  `min-h-[44px] rounded-full border px-4 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 ${
+    on ? 'border-green-900 bg-green-900 text-white' : 'border-green-700/60 bg-white text-green-900 hover:bg-green-50'
+  }`
+
+/** Full-width pill tabs with counts, e.g. "Today (2)". A count of 0 is not shown. */
+export function PillTabs<T extends string>({ value, onChange, options, label }: {
+  value: T
+  onChange: (v: T) => void
+  options: { value: T; label: string; count?: number }[]
+  label: string
+}) {
+  const cols = ['', 'grid-cols-1', 'grid-cols-2', 'grid-cols-3', 'grid-cols-4'][options.length] ?? 'grid-cols-4'
+  return (
+    <div role="tablist" aria-label={label} className={`grid ${cols} gap-1 rounded-full bg-green-50 p-1`}>
+      {options.map((o) => {
+        const on = value === o.value
+        return (
+          <button key={o.value} type="button" role="tab" aria-selected={on} onClick={() => onChange(o.value)}
+            className={`min-h-[44px] rounded-full px-2 text-sm font-semibold tabular-nums transition-colors ${
+              on ? 'bg-green-900 text-white shadow-sm' : 'text-green-900 hover:bg-green-100'
+            }`}>
+            {o.label}{o.count ? ` (${o.count})` : ''}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 /** A titled white card section */
 export function Section({ title, description, children, className = '' }: {
   title?: string; description?: React.ReactNode; children: React.ReactNode; className?: string

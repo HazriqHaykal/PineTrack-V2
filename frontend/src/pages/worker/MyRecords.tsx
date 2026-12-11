@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Sprout, Recycle, Plus } from 'lucide-react'
 import WorkerLayout from '../../components/layout/WorkerLayout'
-import { EmptyState, ErrorNote, Segmented, StatTile, WorkerPage, cardCls, primaryBtn } from '../../components/worker/ui'
+import { EmptyState, ErrorNote, PillTabs, WorkerScreen, pillPrimary, roundCard as cardCls } from '../../components/worker/ui'
 import { apiClient, apiErrorMessage } from '../../services/api'
 import GradeBadge, { GRADES, GRADE_META } from '../../components/batch/GradeBadge'
 import { Harvest, Waste } from '../../types'
@@ -35,19 +35,13 @@ export default function MyRecords() {
       .finally(() => setLoading(false))
   }, [])
 
-  const totalHarvestKg = harvests.reduce((sum, h) => sum + h.quantity_kg, 0)
-  const totalWasteKg   = waste.reduce((sum, w) => sum + w.quantity_kg, 0)
 
   return (
     <WorkerLayout>
-      <WorkerPage title={tr("My Records")} subtitle={tr("Everything you have logged")}>
+      <WorkerScreen title={tr("My records")}
+        subtitle={tr("Your harvests and waste")}>
 
-        <div className="grid grid-cols-2 gap-3">
-          <StatTile label={tr("Harvested")} value={`${totalHarvestKg.toLocaleString()} kg`} sub={tr("{0} batches", harvests.length)} dot="bg-green-600" />
-          <StatTile label={tr("Waste logged")} value={`${totalWasteKg.toLocaleString()} kg`} sub={tr("{0} entries", waste.length)} dot="bg-gray-400" />
-        </div>
-
-        <Segmented<Tab> label={tr("Record type")} value={tab} onChange={setTab} options={[
+        <PillTabs<Tab> label={tr("Record type")} value={tab} onChange={setTab} options={[
           { value: 'harvest', label: tr("Harvests"), count: harvests.length },
           { value: 'waste', label: tr("Waste"), count: waste.length },
         ]} />
@@ -60,7 +54,7 @@ export default function MyRecords() {
           harvests.length === 0 ? (
             <Empty icon={Sprout} text={tr("No harvests logged yet")} action={tr("Log a harvest")} onClick={() => navigate('/harvest-entry')} />
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-3">
               {harvests.map(h => (
                 <button
                   key={h.id}
@@ -110,7 +104,7 @@ export default function MyRecords() {
         ) : waste.length === 0 ? (
           <Empty icon={Recycle} text={tr("No waste logged yet")} action={tr("Log waste")} onClick={() => navigate('/waste-submit')} />
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-3">
             {waste.map(w => (
               <div key={w.id} className={`${cardCls} p-4`}>
                 <div className="flex items-start justify-between gap-2">
@@ -135,7 +129,7 @@ export default function MyRecords() {
           </div>
         )}
 
-      </WorkerPage>
+      </WorkerScreen>
     </WorkerLayout>
   )
 }
@@ -143,7 +137,7 @@ export default function MyRecords() {
 function Empty({ icon, text, action, onClick }: { icon: React.ElementType; text: string; action: string; onClick: () => void }) {
   return (
     <EmptyState icon={icon} title={text} action={
-      <button onClick={onClick} className={`${primaryBtn} py-2`}><Plus size={15} /> {action}</button>
+      <button onClick={onClick} className={`${pillPrimary} text-sm`}><Plus size={15} /> {action}</button>
     } />
   )
 }
