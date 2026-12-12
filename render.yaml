@@ -21,5 +21,9 @@ services:
         sync: false  # Supabase "Session pooler" connection string
       - key: GEMINI_API_KEY
         sync: false
+      - key: CDSE_CLIENT_ID      # Copernicus Data Space OAuth client (experimental crop health); optional
+        sync: false
+      - key: CDSE_CLIENT_SECRET
+        sync: false
       - key: ALLOWED_ORIGINS
         sync: false  # your deployed frontend URL, e.g. https://your-app.vercel.app (no trailing slash)

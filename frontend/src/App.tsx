@@ -32,6 +32,10 @@ import Profile          from './pages/worker/Profile'
 import MyRecords        from './pages/worker/MyRecords'
 import SulurManagement from './pages/admin/SulurManagement'
 
+// Farm Map carries the map library, so it loads only when opened
+const FarmMap = React.lazy(() => import('./pages/FarmMap'))
+const mapPage = <React.Suspense fallback={null}><FarmMap /></React.Suspense>
+
 // ─── Route guards ──────────────────────────────────────────────────────────────
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -107,6 +111,8 @@ function App() {
         <Route path="/waste"      element={<AdminRoute><WastePage /></AdminRoute>} />
         <Route path="/analytics"  element={<AdminRoute><AnalyticsPage /></AdminRoute>} />
         <Route path="/profit-planner" element={<AdminRoute><ProfitPlanner /></AdminRoute>} />
+        {/* Plot set-up (admin only); the read-only map is the Harvest page's Map view */}
+        <Route path="/farm-map"   element={<AdminRoute>{mapPage}</AdminRoute>} />
         {/* The former Ask page now lives in the agent's Ask tab */}
         <Route path="/ai"         element={<Navigate to="/admin/ai-insights" replace />} />
 
@@ -120,6 +126,8 @@ function App() {
         <Route path="/harvest-entry"    element={<WorkerRoute><HarvestEntry /></WorkerRoute>} />
         <Route path="/transport-update" element={<WorkerRoute><TransportUpdate /></WorkerRoute>} />
         <Route path="/waste-submit"     element={<WorkerRoute><WasteSubmit /></WorkerRoute>} />
+        {/* Workers see the plot map read-only in My Records -> Harvest -> Map */}
+        <Route path="/worker/farm-map"  element={<Navigate to="/my-records?view=map" replace />} />
         {/* My Schedule was merged into My Tasks; old links still work */}
         <Route path="/my-schedule"      element={<Navigate to="/my-tasks" replace />} />
         <Route path="/my-records"       element={<WorkerRoute><MyRecords /></WorkerRoute>} />

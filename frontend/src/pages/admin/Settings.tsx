@@ -4,6 +4,7 @@ import AdminLayout from '../../components/layout/AdminLayout'
 import MarketabilityPolicyCard from '../../components/batch/MarketabilityPolicyCard'
 import FruitGradingRulesCard from '../../components/batch/FruitGradingRulesCard'
 import WastePlanningRatesCard from '../../components/waste/WastePlanningRatesCard'
+import FarmMapViewCard from '../../components/map/FarmMapViewCard'
 import { apiClient, apiErrorMessage, saveBlob } from '../../services/api'
 import AppSelect from '../../components/ui/AppSelect'
 
@@ -200,6 +201,8 @@ export default function AdminSettings() {
               </div>
             </div>
           </div>
+
+          <FarmMapViewCard />
 
           {/* Quality targets */}
           <div className="bg-white rounded-2xl border border-gray-100 shadow-sm">

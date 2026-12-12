@@ -1,6 +1,6 @@
 """
 Additive schema upgrades applied on startup (see database/migrations/003_five_grade_quality.sql,
-004_transport_arrangements.sql, 005_task_progress.sql and 006_waste_loss.sql)
+004_transport_arrangements.sql, 005_task_progress.sql, 006_waste_loss.sql and 008_farm_plots.sql)
 
 Base.metadata.create_all() only creates missing tables, so columns and
 constraints added to existing tables are applied here. Every step checks the
@@ -22,6 +22,8 @@ HARVEST_COLUMNS = (
     ("hormone_application_date", "DATE"),
     ("brix", "FLOAT"),
     ("sorted_out_kg", "FLOAT"),
+    # Farm map: optional plot link. Existing batches keep null; field_name is unchanged.
+    ("plot_id", "INTEGER REFERENCES plots(id)"),
 )
 
 GRADE_CHECK = "grade IN ('AA', 'A', 'B', 'C', 'D')"
@@ -133,11 +135,16 @@ def _add_fruit_session_columns(conn: Connection, dialect: str) -> None:
 
 
 def _add_harvest_columns(conn: Connection) -> None:
+    from app.models import Plot  # imported here: models import the config this module runs beside
+
+    # The plot link refers to plots, which create_all normally makes first
+    Plot.__table__.create(conn, checkfirst=True)
     existing = {c["name"] for c in inspect(conn).get_columns("harvest")}
     for name, ddl in HARVEST_COLUMNS:
         if name not in existing:
             conn.execute(text(f"ALTER TABLE harvest ADD COLUMN {name} {ddl}"))
             logger.info("Schema upgrade: added harvest.%s", name)
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_harvest_plot_id ON harvest (plot_id)"))
 
 
 def _allow_grade_aa_postgres(conn: Connection) -> None:

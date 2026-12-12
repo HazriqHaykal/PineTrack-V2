@@ -49,6 +49,11 @@ class HarvestService:
         Raises:
             ValueError: the grading breakdown does not reconcile with the harvested quantity
         """
+        from app.services.plot_service import PlotService  # plot_service imports this module's models
+        plot_id, field_name = PlotService.resolve_for_batch(db, harvest_data.plot_id, harvest_data.field_name)
+        if not field_name:
+            raise ValueError("Enter the field or block, or choose a plot")
+
         quantities = None
         sorted_out = kg(harvest_data.non_marketable_kg or 0)
         reason = HarvestService._sorted_out_reason(harvest_data.non_marketable_reason)
@@ -62,7 +67,8 @@ class HarvestService:
         harvest = Harvest(
             user_id=user_id,
             batch_number=HarvestService.generate_batch_number(db),
-            field_name=harvest_data.field_name,
+            field_name=field_name,
+            plot_id=plot_id,
             harvest_date=harvest_data.harvest_date,
             quantity_kg=harvest_data.quantity_kg,
             quality_grade=harvest_data.quality_grade or "ungraded",
@@ -233,6 +239,23 @@ class HarvestService:
 
         if harvest_data.notes is not None:
             harvest.notes = harvest_data.notes
+
+        if "plot_id" in sent and harvest_data.plot_id != harvest.plot_id:
+            from app.services.plot_service import PlotService
+            old_name = harvest.plot_name
+            harvest.plot_id, _ = PlotService.resolve_for_batch(
+                db, harvest_data.plot_id, harvest.field_name, current_plot_id=harvest.plot_id
+            )
+            db.flush()
+            db.refresh(harvest, ["plot"])
+            new_name = harvest.plot_name
+            BatchService.record_event(
+                db, harvest.id, "harvest_updated",
+                f"Plot changed from {old_name} to {new_name}." if old_name and new_name
+                else f"Linked to {new_name}." if new_name else f"Unlinked from {old_name}.",
+                actor_id, "harvest", harvest.id,
+                {"changes": {"plot": {"from": old_name, "to": new_name}}},
+            )
 
         BatchService.log_harvest_changes(db, before, harvest, actor_id)
         harvest.updated_at = datetime.utcnow()
@@ -434,7 +457,7 @@ class HarvestService:
         if harvest_data.quantity_kg <= 0:
             return False, "Quantity must be greater than 0"
         
-        if not harvest_data.field_name.strip():
+        if not harvest_data.field_name.strip() and harvest_data.plot_id is None:
             return False, "Field name cannot be empty"
         
         if harvest_data.harvest_date > date.today():

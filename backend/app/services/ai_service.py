@@ -458,7 +458,7 @@ class AIService:
                 "delivered": len(delivered),
                 "delivered_late": len(late),
                 "overdue_not_delivered": [
-                    {"destination": t.destination, "scheduled_date": str(t.scheduled_date), "status": t.status}
+                    {"id": t.id, "destination": t.destination, "scheduled_date": str(t.scheduled_date), "status": t.status}
                     for t in open_transports if t.scheduled_date < today
                 ],
                 "buyer_pickups": {
@@ -466,7 +466,7 @@ class AIService:
                     "collected": sum(1 for t in pickups if t.status == "collected"),
                     "collected_kg": round(sum(t.actual_quantity_kg or 0 for t in pickups if t.status == "collected"), 1),
                     "overdue_not_collected": [
-                        {"buyer": t.buyer_name, "scheduled_date": str(t.scheduled_date), "status": t.status}
+                        {"id": t.id, "buyer": t.buyer_name, "scheduled_date": str(t.scheduled_date), "status": t.status}
                         for t in open_pickups if t.scheduled_date < today
                     ],
                 },
@@ -492,7 +492,7 @@ class AIService:
 
         if has_harvests and harvest["spoilage_rate_percent"] > targets["max_spoilage_rate_percent"]:
             recs.append({
-                "type": "waste", "priority": "high", "title": "Spoilage rate is above target",
+                "type": "waste", "priority": "high", "key": "spoilage", "title": "Spoilage rate is above target",
                 "description": (
                     f"Spoilage is {harvest['spoilage_rate_percent']}% of harvested weight against a target of "
                     f"{targets['max_spoilage_rate_percent']}%. Harvest slightly earlier and shorten the time between picking and cold storage."
@@ -504,7 +504,7 @@ class AIService:
 
         if has_harvests and harvest["rejection_rate_percent"] > targets["max_rejection_rate_percent"]:
             recs.append({
-                "type": "harvest", "priority": "high", "title": "Rejection rate is above target",
+                "type": "harvest", "priority": "high", "key": "rejection", "title": "Rejection rate is above target",
                 "description": (
                     f"{harvest['rejection_rate_percent']}% of harvested weight was rejected against a target of "
                     f"{targets['max_rejection_rate_percent']}%. Check grading on the fields with the highest losses."
@@ -526,7 +526,7 @@ class AIService:
         overdue = transport["overdue_not_delivered"]
         if overdue:
             recs.append({
-                "type": "transport", "priority": "high", "title": f"{len(overdue)} delivery(ies) overdue",
+                "type": "transport", "priority": "high", "key": "overdue_deliveries", "title": f"{len(overdue)} delivery(ies) overdue",
                 "description": (
                     "These deliveries are past their scheduled date and not marked delivered: "
                     + ", ".join(f"{t['destination']} ({t['scheduled_date']})" for t in overdue[:3]) + "."
@@ -536,7 +536,7 @@ class AIService:
         missed = transport["buyer_pickups"]["overdue_not_collected"]
         if missed:
             recs.append({
-                "type": "transport", "priority": "high", "title": f"{len(missed)} buyer collection(s) overdue",
+                "type": "transport", "priority": "high", "key": "overdue_pickups", "title": f"{len(missed)} buyer collection(s) overdue",
                 "description": (
                     "These buyer pickups are past their collection date and not confirmed as collected: "
                     + ", ".join(f"{t['buyer']} ({t['scheduled_date']})" for t in missed[:3]) + "."

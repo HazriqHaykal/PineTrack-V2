@@ -12,6 +12,7 @@ from app.middleware.rbac import get_current_user, require_worker, require_admin
 from app.schemas import AILogCreate, AILogResponse, AILogListResponse
 from app.models import Harvest, Waste
 from app.services.ai_service import AIService
+from app.services.admin_alerts_service import AdminAlertsService
 from app.services.gemini_service import GeminiService
 from app.services.waste_analysis_service import MAX_PER_REQUEST, WasteAnalysisService
 
@@ -214,6 +215,40 @@ def refresh_recommendations(
 ):
     """Generate a new set of recommendations for a scope from the current data (admin only)"""
     return AIService.get_recommendations(db, current_user.get("user_id"), refresh=True, scope=scope)
+
+
+@router.get("/alerts")
+def get_admin_alerts(
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """High-priority post-harvest alerts for the admin pop-up (admin only). Rule-based, never calls Gemini."""
+    return AdminAlertsService.visible(db, current_user.get("user_id"))
+
+
+@router.get("/alerts/by-plot")
+def get_admin_alerts_by_plot(
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """
+    Current high-priority alerts grouped by farm plot, for the Harvest map and list (admin only).
+    Read-only: writes nothing, and ignores pop-up dismissals (a plot stays marked while its problem exists).
+    """
+    return AdminAlertsService.by_plot(db)
+
+
+@router.post("/alerts/{key}/dismiss")
+def dismiss_admin_alert(
+    key: str,
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """Hide an alert for this admin until its figures get worse or a new problem appears (admin only)"""
+    try:
+        return AdminAlertsService.dismiss(db, current_user.get("user_id"), key)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
 @router.get("/logs", response_model=AILogListResponse)

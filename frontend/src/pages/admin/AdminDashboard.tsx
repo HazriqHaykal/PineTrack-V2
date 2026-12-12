@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
+import AdminAlertsPopup from '../../components/agent/AdminAlertsPopup'
 import { useNavigate } from 'react-router-dom'
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import {
@@ -1066,6 +1067,8 @@ export default function AdminDashboard() {
 
   return (
     <AdminLayout>
+      {/* High-priority post-harvest alerts, on login and each Dashboard visit (admin only) */}
+      <AdminAlertsPopup />
       <div className="space-y-4 max-w-[1400px]">
         <WelcomeBanner name={user?.full_name || user?.username || 'there'} farmName={farmName} />
 

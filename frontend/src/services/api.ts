@@ -26,6 +26,9 @@ import {
   UserStats,
   AIStatus,
   AIRecommendations,
+  AdminAlertKey,
+  AdminAlerts,
+  PlotAlerts,
   AnalysisScope,
   SulurAnalytics,
   SulurMovement,
@@ -48,6 +51,15 @@ import {
   PlannerResult,
   PlannerScenarioResult,
   WhatIfResult,
+  FarmMapView,
+  Plot,
+  PlotImportResult,
+  CropHealthOverview,
+  CropHealthRefresh,
+  CropAdvice,
+  PlotImportRow,
+  PlotPolygon,
+  PlotSummary,
 } from '../types'
 
 /** What a client sends to create a batch; everything else is set by the backend */
@@ -67,6 +79,8 @@ export interface HarvestCreateInput {
   hormone_application_date?: string | null
   brix?: number | null
   notes?: string
+  /** Optional farm-map plot; with it, a blank field_name takes the plot's name */
+  plot_id?: number | null
 }
 
 export interface HarvestUpdateInput {
@@ -85,6 +99,8 @@ export interface HarvestUpdateInput {
   /** Total rejection: non-marketable at sorting plus anything rejected after grading */
   rejected_kg?: number
   notes?: string
+  /** null unlinks the plot; leaving it out keeps it */
+  plot_id?: number | null
 }
 
 // The backend serves every route under /api. Accept VITE_API_URL with or without
@@ -459,7 +475,7 @@ class APIClient {
 
   /** Start a batch on the grading screen with its first fruit; no total weight is typed */
   async createFruitBatch(data: {
-    field_name: string; harvest_date: string; maturity_index?: string | null; hormone_application_date?: string | null
+    field_name: string; plot_id?: number | null; harvest_date: string; maturity_index?: string | null; hormone_application_date?: string | null
     brix?: number | null; notes?: string; first_fruit: FruitMeasurements & { final_grade: FinalGrade }
   }): Promise<FruitGradingState> {
     const res = await this.client.post('/fruit-grading/batches', data)
@@ -541,6 +557,104 @@ class APIClient {
   async refreshAIRecommendations(scope: AnalysisScope = 'post_harvest'): Promise<AIRecommendations> {
     // Gemini can take a while to answer
     const res = await this.client.post('/ai/recommendations/refresh', null, { params: { scope }, timeout: 60000 })
+    return res.data
+  }
+
+  /** High-priority post-harvest alerts for the admin pop-up: rule-based, never calls Gemini */
+  async getAdminAlerts(): Promise<AdminAlerts> {
+    const res = await this.client.get('/ai/alerts')
+    return res.data
+  }
+
+  /** Current alerts grouped by plot, for the Harvest map and list (admin only, read-only, ignores dismissals) */
+  async getPlotAlerts(): Promise<PlotAlerts> {
+    const res = await this.client.get('/ai/alerts/by-plot')
+    return res.data
+  }
+
+  /** Hide an alert for this admin until its figures get worse or a new problem appears */
+  async dismissAdminAlert(key: AdminAlertKey): Promise<AdminAlerts> {
+    const res = await this.client.post(`/ai/alerts/${key}/dismiss`)
+    return res.data
+  }
+
+  // ── Farm map plots ────────────────────────────────────────────────────
+  /** Workers get active plots only; includeInactive is honoured for admins */
+  async listPlots(includeInactive = false): Promise<Plot[]> {
+    const res = await this.client.get('/plots', { params: { include_inactive: includeInactive } })
+    return res.data
+  }
+
+  async getPlotSummary(plotId: number): Promise<PlotSummary> {
+    const res = await this.client.get(`/plots/${plotId}/summary`)
+    return res.data
+  }
+
+  async createPlot(data: { name: string; boundary?: PlotPolygon | null; note?: string | null }): Promise<Plot> {
+    const res = await this.client.post('/plots', data)
+    return res.data
+  }
+
+  /** Only the fields sent change; boundary null clears the outline */
+  async updatePlot(plotId: number, data: {
+    name?: string; boundary?: PlotPolygon | null; note?: string | null; is_active?: boolean
+  }): Promise<Plot> {
+    const res = await this.client.put(`/plots/${plotId}`, data)
+    return res.data
+  }
+
+  /** Create "Plot 1" to "Plot <upTo>", skipping names that already exist */
+  async createNumberedPlots(upTo: number): Promise<{ created: string[]; skipped: string[] }> {
+    const res = await this.client.post('/plots/numbered', { up_to: upTo })
+    return res.data
+  }
+
+  async deletePlot(plotId: number): Promise<void> {
+    await this.client.delete(`/plots/${plotId}`)
+  }
+
+  async getFarmMapView(): Promise<FarmMapView> {
+    const res = await this.client.get('/plots/map-view')
+    return res.data
+  }
+
+  async saveFarmMapView(view: { lat: number; lng: number; zoom: number }): Promise<FarmMapView> {
+    const res = await this.client.put('/plots/map-view', view)
+    return res.data
+  }
+
+  /** Match shapes from a file to plots by name and check them; nothing is saved */
+  async previewPlotImport(items: { name: string; geometry: unknown }[]): Promise<PlotImportRow[]> {
+    const res = await this.client.post('/plots/import/preview', { items })
+    return res.data.items
+  }
+
+  /** Stored crop-health readings only; never calls Copernicus */
+  async getCropHealth(): Promise<CropHealthOverview> {
+    const res = await this.client.get('/plots/health')
+    return res.data
+  }
+
+  /** Admin only: the one call that uses the Copernicus quota */
+  async refreshCropHealth(plotId: number, force = false): Promise<CropHealthRefresh> {
+    const res = await this.client.post(`/plots/${plotId}/health/refresh`, null, { params: force ? { force: true } : {} })
+    return res.data
+  }
+
+  /** The last saved AI advice for a plot's crop health; never generates */
+  async getCropAdvice(plotId: number): Promise<CropAdvice | null> {
+    const res = await this.client.get(`/plots/${plotId}/health/advice`)
+    return res.data.advice
+  }
+
+  /** Admin only: AI advice from stored readings (reused when the readings have not changed) */
+  async generateCropAdvice(plotId: number, force = false): Promise<CropAdvice> {
+    const res = await this.client.post(`/plots/${plotId}/health/advice`, null, { params: force ? { force: true } : {} })
+    return res.data.advice
+  }
+
+  async importPlotOutlines(items: { name: string; geometry: unknown }[], overwritePlotIds: number[]): Promise<PlotImportResult> {
+    const res = await this.client.post('/plots/import', { items, overwrite_plot_ids: overwritePlotIds })
     return res.data
   }
 

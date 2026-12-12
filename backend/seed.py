@@ -14,6 +14,11 @@ Accounts created:
 
 Sulur (seed stock) demo data is added only when the Sulur tables are empty.
 
+Farm plots: the names Plot 1 to Plot 20 are added if missing, with no outline. Real
+outlines are drawn or imported by the admin on the Farm Map page; none is invented
+here. Plots are shared with Sulur, so --postharvest keeps them. The sample batches
+are linked to a few of these plots.
+
 The demo data is created through the same services the API uses, so every batch has a
 grade breakdown (no legacy single-grade batches), a consistent traceability timeline,
 sorted-out waste records and transport allocations that respect available stock. One
@@ -25,8 +30,8 @@ from datetime import date, datetime, time, timedelta
 
 from app.config import Base, SessionLocal, engine
 from app.models import (
-    AILog, BatchEvent, FruitGrading, FruitGradingSession, Harvest, HarvestGrade, MarketabilityPolicy, QualityTarget,
-    Schedule, SulurBatch, Transport, User, Waste,
+    AILog, BatchEvent, FruitGrading, FruitGradingSession, Harvest, HarvestGrade, MarketabilityPolicy, Plot,
+    QualityTarget, Schedule, SulurBatch, Transport, User, Waste,
 )
 from app.routers.sulur import ensure_sample_sulur_data
 from app.schemas import (
@@ -45,7 +50,11 @@ ACCOUNTS = [
     ("arif", "arif@pinetrack.com", "worker123", "worker", "Arif"),
 ]
 
+# The farm's real plot names. Names only: outlines come from the admin, never from here.
+PLOT_NAMES = [f"Plot {n}" for n in range(1, 21)]
+
 # One entry per harvest batch, oldest first so batch numbers follow harvest order.
+#   field:       a plot name from PLOT_NAMES; the batch is linked to that plot
 #   grades:      kg per grade (None = not graded yet); a single entry makes a one-grade batch
 #   sorted_out:  (kg, reason, loss cause) unsellable fruit removed at sorting, logged as grading-stage waste
 #   update:      follow-up change a few days later (status, spoilage)
@@ -70,7 +79,7 @@ def DELIVERY(driver, destination, vehicle, cargo, scheduled_ago, status, deliver
 
 BATCHES = [
     {
-        "worker": "arif", "days_ago": 16, "field": "Block A-1", "kg": 200, "ripeness": 8,
+        "worker": "arif", "days_ago": 16, "field": "Plot 1", "kg": 200, "ripeness": 8,
         "grades": {"A": 120, "B": 55, "C": 15, "D": 5}, "sorted_out": (5, "damaged", "rodent_attack"),
         "notes": "Good size and colour across the block",
         "update": {"days_ago": 15, "harvest_status": "processed", "spoilage_kg": 2},
@@ -84,7 +93,7 @@ BATCHES = [
         ],
     },
     {
-        "worker": "ibrahim", "days_ago": 12, "field": "Block C-1", "kg": 120, "ripeness": 10,
+        "worker": "ibrahim", "days_ago": 12, "field": "Plot 12", "kg": 120, "ripeness": 10,
         "grades": {"D": 90}, "sorted_out": (30, "overripe", "overripening"),
         "notes": "Harvest delayed by rain, most fruit overripe",
         "update": {"days_ago": 11, "harvest_status": "rejected"},
@@ -94,7 +103,7 @@ BATCHES = [
         ],
     },
     {
-        "worker": "hazriq", "days_ago": 8, "field": "Block B-2", "kg": 150, "ripeness": 7,
+        "worker": "hazriq", "days_ago": 8, "field": "Plot 5", "kg": 150, "ripeness": 7,
         "grades": {"B": 145}, "sorted_out": (5, "damaged", "handling_damage"),
         "notes": "Uniform medium-size fruit, all Grade B",
         "update": {"days_ago": 7, "harvest_status": "processed", "spoilage_kg": 3},
@@ -107,7 +116,7 @@ BATCHES = [
         ],
     },
     {
-        "worker": "arif", "days_ago": 5, "field": "Block B-1", "kg": 160, "ripeness": 8,
+        "worker": "arif", "days_ago": 5, "field": "Plot 8", "kg": 160, "ripeness": 8,
         "grades": {"A": 90, "B": 45, "C": 15, "D": 6}, "sorted_out": (4, "damaged", "rodent_attack"),
         "notes": None,
         "update": {"days_ago": 4, "harvest_status": "graded"},
@@ -117,7 +126,7 @@ BATCHES = [
         "waste": [],
     },
     {
-        "worker": "ibrahim", "days_ago": 3, "field": "Block A-2", "kg": 180, "ripeness": 9,
+        "worker": "ibrahim", "days_ago": 3, "field": "Plot 2", "kg": 180, "ripeness": 9,
         "grades": {"A": 175}, "sorted_out": (5, "damaged", "physical_damage"),
         "notes": "Premium all Grade A batch for wholesale buyer",
         "update": {"days_ago": 2, "harvest_status": "graded"},
@@ -127,7 +136,7 @@ BATCHES = [
         "waste": [],
     },
     {
-        "worker": "hazriq", "days_ago": 1, "field": "Block A-3", "kg": 140, "ripeness": 7,
+        "worker": "hazriq", "days_ago": 1, "field": "Plot 3", "kg": 140, "ripeness": 7,
         "grades": None, "sorted_out": None,
         "notes": "Awaiting sorting and grading",
         "update": None,
@@ -141,7 +150,7 @@ BATCHES = [
 # Grades are checked against the proposed rules in Settings (not yet confirmed by the farm).
 #   (weight kg, sunburn %, look 0-2, shape 0-2, severe defects, final grade chosen by the worker)
 FRUIT_BATCH = {
-    "worker": "hazriq", "field": "Block B-3", "notes": "Sample per-fruit grading batch for demonstration",
+    "worker": "hazriq", "field": "Plot 5", "notes": "Sample per-fruit grading batch for demonstration",
     "fruit": [
         (2.20, 3, 0, 0, [], "AA"),
         (2.05, 5, 0, 0, [], "AA"),
@@ -158,17 +167,17 @@ FRUIT_BATCH = {
 
 # (worker, days from today, task type, priority, status, details)
 SCHEDULES = [
-    ("arif", -5, "sorting_grading", "high", "completed", "Sort and grade Block B-1 harvest"),
-    ("ibrahim", -3, "inspection", "medium", "completed", "Quality inspection - Block A-2 batch"),
-    ("hazriq", 0, "sorting_grading", "high", "in_progress", "Sort and grade Block A-3 harvest"),
+    ("arif", -5, "sorting_grading", "high", "completed", "Sort and grade Plot 8 harvest"),
+    ("ibrahim", -3, "inspection", "medium", "completed", "Quality inspection - Plot 2 batch"),
+    ("hazriq", 0, "sorting_grading", "high", "in_progress", "Sort and grade Plot 3 harvest"),
     ("ibrahim", 0, "pickup_preparation", "high", "in_progress",
-     "Hand over Block B-1 batch (140 kg) to sample buyer Hazriq at the collection point"),
-    ("arif", 0, "packaging", "medium", "pending", "Pack Block A-2 batch for sample buyer Aiman's pickup"),
+     "Hand over Plot 8 batch (140 kg) to sample buyer Hazriq at the collection point"),
+    ("arif", 0, "packaging", "medium", "pending", "Pack Plot 2 batch for sample buyer Aiman's pickup"),
     ("hazriq", 1, "pickup_preparation", "medium", "pending",
-     "Stage 150 kg of Block A-2 crates at the collection point for Aiman"),
+     "Stage 150 kg of Plot 2 crates at the collection point for Aiman"),
     ("hazriq", 1, "pickup_preparation", "high", "pending",
-     "Hand over Block A-2 batch to sample buyer Aiman and confirm the collected quantity"),
-    ("arif", 2, "waste_handling", "low", "pending", "Move rejected Block C-1 fruit to compost"),
+     "Hand over Plot 2 batch to sample buyer Aiman and confirm the collected quantity"),
+    ("arif", 2, "waste_handling", "low", "pending", "Move rejected Plot 12 fruit to compost"),
 ]
 
 # Post-harvest tables, children first so foreign keys never block a delete
@@ -190,13 +199,25 @@ def _last_id(db, model) -> int:
     return row[0] if row else 0
 
 
+def ensure_plots(db) -> dict:
+    """Add any missing plot names (no outline); existing plots and their outlines are left alone"""
+    existing = {p.name: p for p in db.query(Plot).all()}
+    added = [name for name in PLOT_NAMES if name not in existing]
+    for name in added:
+        db.add(Plot(name=name, is_active=True))
+    db.commit()
+    if added:
+        print(f"Added {len(added)} plot names (no outlines): {added[0]} to {added[-1]}.")
+    return {p.name: p for p in db.query(Plot).all()}
+
+
 def wipe_postharvest(db) -> None:
     for model in POSTHARVEST_TABLES:
         db.query(model).delete(synchronize_session=False)
     db.commit()
 
 
-def seed_postharvest(db, users) -> None:
+def seed_postharvest(db, users, plots) -> None:
     today = date.today()
 
     def step(when: datetime, action):
@@ -215,6 +236,7 @@ def seed_postharvest(db, users) -> None:
 
         harvest = step(_at(harvest_day, 9), lambda: HarvestService.create_harvest(db, HarvestCreate(
             field_name=b["field"],
+            plot_id=plots[b["field"]].id,
             harvest_date=harvest_day,
             quantity_kg=b["kg"],
             ripeness_level=b["ripeness"],
@@ -310,7 +332,7 @@ def seed_postharvest(db, users) -> None:
     fruit_inputs = [FruitGradeInput(weight_kg=w, sunburn_percent=s, look_level=lk, shape_level=sh, defects=d, final_grade=g)
                     for w, s, lk, sh, d, g in fb["fruit"]]
     state = step(_at(today, 8), lambda: FruitGradingService.create_batch(db, FruitBatchCreate(
-        field_name=fb["field"], harvest_date=today, notes=fb["notes"], first_fruit=fruit_inputs[0],
+        field_name=fb["field"], plot_id=plots[fb["field"]].id, harvest_date=today, notes=fb["notes"], first_fruit=fruit_inputs[0],
     ), grader.id))
     fruit_batch_id = state["batch_id"]
     for f in fruit_inputs[1:]:
@@ -362,6 +384,8 @@ def seed(reset: bool = False, postharvest: bool = False) -> None:
             ensure_sample_sulur_data(db, users["admin"].id)
             print("Seeded Sulur demo batches, movements and a cultivation plan.")
 
+        plots = ensure_plots(db)
+
         if postharvest:
             wipe_postharvest(db)
             print("Removed existing post-harvest data.")
@@ -369,7 +393,7 @@ def seed(reset: bool = False, postharvest: bool = False) -> None:
             print("Harvest data already present - skipped. Use --postharvest to replace it.")
             return
 
-        seed_postharvest(db, users)
+        seed_postharvest(db, users, plots)
     finally:
         db.close()
 

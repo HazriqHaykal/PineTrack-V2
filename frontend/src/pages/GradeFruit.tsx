@@ -69,6 +69,8 @@ const EMPTY: Inputs = { weight: '', sunburn: 0, look: 0, shape: 0, defects: [] }
 /** A batch not saved yet: it is created with its first fruit (see New Harvest) */
 export interface NewFruitBatch {
   field_name: string
+  /** Optional farm-map plot */
+  plot_id?: number | null
   harvest_date: string
   maturity_index?: string | null
   hormone_application_date?: string | null

@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     # Leave empty for models that do not accept a thinking level.
     gemini_thinking_level: str = "low"
 
+    # Copernicus Data Space Ecosystem (Sentinel Hub Statistical API) for the
+    # experimental crop-health readings. Set only in backend/.env or on the host;
+    # never sent to the browser. Without them crop health reports "not set up".
+    cdse_client_id: str = ""
+    cdse_client_secret: str = ""
+
     # Extra comma-separated frontend URLs allowed to call the API (CORS).
     # These are added to REQUIRED_ORIGINS below, never replace them.
     allowed_origins: str = "http://127.0.0.1:5173,http://localhost:3000"

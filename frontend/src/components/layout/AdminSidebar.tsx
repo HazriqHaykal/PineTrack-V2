@@ -6,7 +6,6 @@ import { ADMIN_NAV, NavGroup, NavLink, activeGroupId, allowed, isLinkActive } fr
 
 import { tr } from '../../i18n'
 import LanguageToggle from '../ui/LanguageToggle'
-const OPEN_KEY = 'admin_nav_open_groups'
 
 const C = {
   bg:          '#162f25',
@@ -16,20 +15,6 @@ const C = {
   activeText:  '#f7bf70',
   activeIcon:  '#f29b38',
   divider:     'rgba(255,255,255,0.07)',
-}
-
-// Session storage can be unavailable (private mode, blocked storage); the sidebar works without it
-function readOpen(): string[] {
-  try {
-    const raw = sessionStorage.getItem(OPEN_KEY)
-    const parsed = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : []
-  } catch {
-    return []
-  }
-}
-function writeOpen(ids: string[]) {
-  try { sessionStorage.setItem(OPEN_KEY, JSON.stringify(ids)) } catch { /* not persisted */ }
 }
 
 const rowBase = 'w-full flex items-center gap-3 rounded-lg font-medium transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f29b38]/70'
@@ -112,42 +97,26 @@ export default function AdminSidebar() {
     try { return window.matchMedia('(max-width: 1023px)').matches } catch { return false }
   })
 
-  // Groups the user opened this session, plus the one holding the current page
+  // Only the group holding the current page starts open; the rest (Sulur included) start closed.
+  // Groups opened by hand stay open until the next page.
   const [openGroups, setOpenGroups] = useState<string[]>(() => {
     const active = activeGroupId(pathname)
-    const saved = readOpen()
-    return active && !saved.includes(active) ? [...saved, active] : saved
+    return active ? [active] : []
   })
 
-  // Navigating into a group (link, refresh, back/forward) opens it; other groups keep their state
   useEffect(() => {
     const active = activeGroupId(pathname)
-    if (active) {
-      setOpenGroups((prev) => {
-        if (prev.includes(active)) return prev
-        const next = [...prev, active]
-        writeOpen(next)
-        return next
-      })
-    }
+    setOpenGroups(active ? [active] : [])
   }, [pathname])
 
   const toggleGroup = (id: string) => {
     if (collapsed) {
       // In the icon rail, a group header opens the full sidebar with that group expanded
       setCollapsed(false)
-      setOpenGroups((prev) => {
-        const next = prev.includes(id) ? prev : [...prev, id]
-        writeOpen(next)
-        return next
-      })
+      setOpenGroups((prev) => (prev.includes(id) ? prev : [...prev, id]))
       return
     }
-    setOpenGroups((prev) => {
-      const next = prev.includes(id) ? prev.filter((g) => g !== id) : [...prev, id]
-      writeOpen(next)
-      return next
-    })
+    setOpenGroups((prev) => (prev.includes(id) ? prev.filter((g) => g !== id) : [...prev, id]))
   }
 
   const handleLogout = () => {

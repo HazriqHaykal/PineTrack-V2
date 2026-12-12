@@ -1,0 +1,81 @@
+/* Farm Map: plot labels and touch-friendly editing handles (green and white only) */
+
+.farm-map .leaflet-container {
+  font-family: inherit;
+  background: #e5e7eb;
+}
+
+/* Plot name labels on the outlines */
+.farm-map .plot-label {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(20, 83, 45, 0.35);
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  color: #111827;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+.farm-map .plot-label::before { display: none; }
+.farm-map .plot-label { text-align: center; }
+.farm-map .plot-label-sub { font-size: 10.5px; font-weight: 500; color: #374151; line-height: 1.2; }
+/* Set by the label tidy-up when labels would overlap */
+.farm-map .plot-label-sub-hidden .plot-label-sub { display: none; }
+.farm-map .plot-label.plot-label-hidden { visibility: hidden; }
+.farm-map .plot-label-preview { border-style: dashed; }
+.farm-map .plot-labels-hidden .plot-label { display: none; }
+
+/* High-priority alert (admin Harvest map): red label with a warning triangle; red is for alerts only */
+.farm-map .plot-label.plot-label-alert {
+  background: #b91c1c;
+  border-color: #7f1d1d;
+  color: #ffffff;
+}
+.farm-map .plot-label-alert .plot-label-sub { color: #fee2e2; }
+.farm-map .plot-label-name { display: inline-flex; align-items: center; gap: 4px; }
+.farm-map .plot-label-icon { flex-shrink: 0; }
+
+/* Corner handles while drawing or editing an outline */
+.farm-map .marker-icon {
+  background-color: #ffffff;
+  border: 2px solid #15803d;
+}
+.farm-map .marker-icon-middle {
+  border-color: #86efac;
+  opacity: 0.9;
+}
+
+/* Fingers need bigger targets than a mouse pointer */
+@media (pointer: coarse) {
+  .farm-map .marker-icon {
+    width: 26px !important;
+    height: 26px !important;
+    margin: -13px 0 0 -13px !important;
+  }
+  .farm-map .marker-icon-middle {
+    width: 18px !important;
+    height: 18px !important;
+    margin: -9px 0 0 -9px !important;
+  }
+  .farm-map .leaflet-control-zoom a {
+    width: 40px;
+    height: 40px;
+    line-height: 40px;
+    font-size: 22px;
+  }
+}
+
+.farm-map .leaflet-control-attribution {
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+/* Crop health on: labels get a dark edge and a shadow so they stand out on any shade, even near-white */
+.crop-health-on .farm-map .plot-label {
+  background: #ffffff;
+  border-color: #14532d;
+  border-width: 1.5px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}

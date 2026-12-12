@@ -10,7 +10,9 @@ from sqlalchemy import text
 from app.config import Base, engine, is_sqlite, settings
 from app import models  # noqa: F401 - registers the tables on Base.metadata
 from app.schema_upgrade import upgrade_schema
-from app.routers import auth, harvest, transport, waste, schedule, ai, reports, users, analytics, planner, sulur, fruit_grading
+from app.routers import (
+    auth, harvest, transport, waste, schedule, ai, reports, users, analytics, planner, sulur, fruit_grading, plots,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -71,6 +73,7 @@ app.include_router(reports.router, prefix="/api", tags=["reports"])
 app.include_router(analytics.router, prefix="/api", tags=["analytics"])
 app.include_router(planner.router, prefix="/api/planner", tags=["planner"])
 app.include_router(sulur.router, prefix="/api/sulur", tags=["sulur"])
+app.include_router(plots.router, prefix="/api/plots", tags=["plots"])
 
 @app.get("/")
 def read_root():
