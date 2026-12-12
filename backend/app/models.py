@@ -50,6 +50,9 @@ class Harvest(Base):
     # Damaged / rejected kg sorted out at grading. Null for batches graded before
     # partial classification existed: their grades plus this always made the total.
     sorted_out_kg = Column(Float, nullable=True)
+    # Optional link to a mapped farm plot. Null for batches recorded before plots existed;
+    # field_name keeps the text location either way.
+    plot_id = Column(Integer, ForeignKey("plots.id"), nullable=True, index=True)
     harvest_status = Column(String(20), nullable=False, default="pending")  # pending, graded, processed, rejected
     spoilage_kg = Column(Float, nullable=False, default=0)
     rejected_kg = Column(Float, nullable=False, default=0)
@@ -58,6 +61,7 @@ class Harvest(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     user = relationship("User", back_populates="harvests")
+    plot = relationship("Plot", back_populates="harvests", lazy="selectin")
     transports = relationship("Transport", back_populates="harvest")
     waste_records = relationship("Waste", back_populates="harvest")
     ai_logs = relationship("AILog", back_populates="harvest")
@@ -83,6 +87,10 @@ class Harvest(Base):
     @property
     def worker_id(self) -> int:
         return self.user_id
+
+    @property
+    def plot_name(self):
+        return self.plot.name if self.plot is not None else None
 
     @property
     def yield_breakdown(self) -> dict:
@@ -503,6 +511,51 @@ class AILog(Base):
     
     user = relationship("User", back_populates="ai_logs")
     harvest = relationship("Harvest", back_populates="ai_logs")
+
+
+class Plot(Base):
+    """
+    A named plot of the farm (Plot 1 to Plot 17 at Seri Nenas). Shared by the
+    post-harvest and Sulur modules. The outline is drawn or imported by an admin;
+    none is invented, so a plot may have a name only.
+    """
+    __tablename__ = "plots"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(50), unique=True, nullable=False)
+    boundary_geojson = Column(Text, nullable=True)  # GeoJSON Polygon geometry, [lng, lat] positions
+    boundary_updated_at = Column(DateTime(timezone=True), nullable=True)  # last change to the outline only
+    centre_lat = Column(Float, nullable=True)
+    centre_lng = Column(Float, nullable=True)
+    area_m2 = Column(Float, nullable=True)  # computed from the outline on the server
+    note = Column(Text, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    harvests = relationship("Harvest", back_populates="plot")
+
+
+class PlotHealth(Base):
+    """
+    Experimental: one Sentinel-2 pass over a plot (its outline shrunk ~10 m inward).
+    mean_ndvi is greenness over the clear pixels only, not ripeness. outline_key
+    ties a reading to the outline it measured; readings of an older outline are
+    hidden and removed at the next refresh.
+    """
+    __tablename__ = "plot_health"
+    __table_args__ = (UniqueConstraint("plot_id", "outline_key", "observed_on", name="uq_plot_health_pass"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    plot_id = Column(Integer, ForeignKey("plots.id"), nullable=False, index=True)
+    outline_key = Column(String(16), nullable=False)
+    observed_on = Column(Date, nullable=False)
+    mean_ndvi = Column(Float, nullable=True)       # None when no pixel was clear
+    cloud_share = Column(Float, nullable=False)    # share under cloud / shadow / cirrus (0-1)
+    clear_pixels = Column(Integer, nullable=False)
+    total_pixels = Column(Integer, nullable=False)
+    is_clear = Column(Boolean, nullable=False)
+    fetched_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class AppSetting(Base):

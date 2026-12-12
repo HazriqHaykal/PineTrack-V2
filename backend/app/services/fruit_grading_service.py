@@ -305,6 +305,7 @@ class FruitGradingService:
         first = data.first_fruit
         harvest = HarvestService.create_harvest(db, HarvestCreate(
             field_name=data.field_name.strip(),
+            plot_id=data.plot_id,
             harvest_date=data.harvest_date,
             quantity_kg=first.weight_kg,
             maturity_index=data.maturity_index,

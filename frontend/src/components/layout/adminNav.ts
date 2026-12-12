@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Sprout, Truck, Calendar, Recycle, Calculator,
   Layers, Package, ArrowRightLeft, Warehouse,
-  Lightbulb, BarChart3, FileText, Users, Settings,
+  Lightbulb, BarChart3, FileText, Users, Settings, Map as MapIcon,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -45,6 +45,8 @@ export const ADMIN_NAV: NavSection[] = [
     // Farm-wide overview of both modules, so it sits outside either module group
     entries: [
       { kind: 'link', label: tr("Dashboard"), icon: LayoutDashboard, path: '/dashboard', roles: ['admin'] },
+      // Plots are shared by Sulur and post-harvest, so plot set-up sits outside both module groups
+      { kind: 'link', label: tr("Farm Map"),  icon: MapIcon,         path: '/farm-map',  roles: ['admin'] },
     ],
   },
   {

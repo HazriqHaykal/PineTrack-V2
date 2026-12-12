@@ -96,6 +96,9 @@ export interface Harvest {
   grading_policy_version: number | null
   /** Graded fruit by fruit: grade totals come from the fruit records and manual kg entry is closed */
   per_fruit_grading?: boolean
+  /** Farm-map plot; null for batches not linked to a plot */
+  plot_id?: number | null
+  plot_name?: string | null
   notes?: string
   worker_id: number
   created_at: string
@@ -911,4 +914,152 @@ export interface FruitGradingState {
   totals: { grade: FinalGrade; count: number; kg: number }[]
   fruit: FruitRecord[]
   finished_at: string | null
+}
+
+// ── Admin high-priority alert pop-up (rule-based, post-harvest only) ──────
+export type AdminAlertKey = 'spoilage' | 'rejection' | 'overdue_deliveries' | 'overdue_pickups'
+export type AdminAlert =
+  | { key: 'spoilage' | 'rejection'; priority: 'high'; figures: { rate: number; target: number } }
+  | { key: 'overdue_deliveries' | 'overdue_pickups'; priority: 'high'; figures: { count: number; ids: number[] } }
+export interface AdminAlerts { alerts: AdminAlert[]; total: number }
+
+/** One overdue transport behind an alert, with the batch it takes stock from */
+export interface AlertTransport {
+  id: number
+  batch_id: number | null
+  batch_number: string | null
+  arrangement_type: ArrangementType | null
+  /** Buyer collecting (pickup) or destination (delivery) */
+  party: string | null
+  scheduled_date: string | null
+  status: string
+}
+/** An alert placed on the farm map: transport alerts count only that plot's transports */
+export type PlacedAlert = AdminAlert & { batch_ids: number[]; transport_ids: number[]; transports: AlertTransport[] }
+export interface PlotAlerts {
+  plots: { plot_id: number; plot_name: string; alerts: PlacedAlert[] }[]
+  /** Not tied to one plot: farm rates, and transports with no batch or no plot */
+  farm_wide: PlacedAlert[]
+}
+
+// ── Farm map plots ───────────────────────────────────────────────────────────
+
+/** GeoJSON Polygon: one outer ring of [longitude, latitude] positions, first = last */
+export interface PlotPolygon {
+  type: 'Polygon'
+  coordinates: number[][][]
+}
+
+export interface Plot {
+  id: number
+  name: string
+  /** null until an admin draws or imports the outline */
+  boundary: PlotPolygon | null
+  /** Last change to the outline itself (not to the name or note) */
+  boundary_updated_at: string | null
+  area_m2: number | null
+  centre_lat: number | null
+  centre_lng: number | null
+  note: string | null
+  is_active: boolean
+  /** Every batch linked to the plot (all workers) */
+  batch_count: number
+  harvested_kg: number
+  created_at: string
+  updated_at: string
+}
+
+export interface PlotSummary {
+  plot: Plot
+  batch_count: number
+  harvested_kg: number
+  spoilage_kg: number
+  rejected_kg: number
+  /** A worker sees only their own batches here; the totals cover every batch */
+  recent_batches: { id: number; batch_number: string; harvest_date: string; quantity_kg: number; harvest_status: HarvestStatus }[]
+}
+
+export interface FarmMapView {
+  lat: number | null
+  lng: number | null
+  zoom: number | null
+  /** false until an admin sets the farm location */
+  is_set: boolean
+}
+
+export type PlotImportStatus = 'new' | 'overwrite' | 'unchanged' | 'no_match' | 'duplicate' | 'invalid'
+
+export interface PlotImportRow {
+  /** The name as written in the file */
+  name: string
+  plot_id: number | null
+  plot_name: string | null
+  status: PlotImportStatus
+  error: string | null
+  geometry: PlotPolygon | null
+  area_m2: number | null
+}
+
+export interface PlotImportResult {
+  saved: string[]
+  skipped: { name: string; reason: string }[]
+}
+
+// ── Experimental crop health (Sentinel-2 greenness, not ripeness) ──────────
+
+export type CropHealthResult =
+  | 'ok' | 'cloud_only' | 'no_new_data' | 'recently_checked'
+  | 'too_small' | 'no_outline' | 'not_configured' | 'failed' | 'budget'
+
+export interface PlotHealth {
+  plot_id: number
+  last_clear: { date: string; ndvi: number; clear_pixels: number; total_pixels: number } | null
+  trend: { date: string; ndvi: number }[]
+  latest_pass: string | null
+  /** Every pass after the last clear one was cloudy */
+  cloudy_since_last_clear: boolean
+  checked_at: string | null
+  result: CropHealthResult | null
+  message: string | null
+}
+
+export interface CropHealthOverview {
+  configured: boolean
+  attribution: string
+  plots: PlotHealth[]
+  /** Admins only: this app's Copernicus use this month */
+  usage?: { month: string; processing_units: number; requests: number; processing_unit_limit: number; request_limit: number }
+}
+
+export interface CropAdviceItem {
+  id: number
+  priority: 'high' | 'medium' | 'low'
+  title: string
+  description: string
+  confidence: number
+  impact: string
+  action: string
+}
+
+/** AI advice from a plot's stored greenness readings (never ripeness) */
+export interface CropAdvice {
+  plot_id: number
+  items: CropAdviceItem[]
+  source: 'gemini' | 'rules'
+  model_version: string | null
+  generated_at: string
+  based_on: { latest_clear: { date: string; ndvi: number }; clear_readings: number } | null
+  /** Returned without asking the AI again (same readings) */
+  reused: boolean
+  /** Readings or batches changed since this advice was made */
+  outdated: boolean
+}
+
+export interface CropHealthRefresh {
+  plot_id: number
+  result: CropHealthResult
+  message: string
+  new_readings: number
+  processing_units: number
+  plot: PlotHealth
 }

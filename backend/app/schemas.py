@@ -6,7 +6,7 @@ import json
 from decimal import Decimal
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from datetime import datetime, date, time
-from typing import Dict, Literal, Optional, List
+from typing import Any, Dict, Literal, Optional, List
 
 # Auth Schemas
 class LoginRequest(BaseModel):
@@ -74,6 +74,8 @@ class HarvestBase(BaseModel):
     # Degrees Brix. 40 is well above any pineapple juice and only catches typing errors.
     brix: Optional[float] = Field(None, ge=0, le=40)
     notes: Optional[str] = None
+    # Optional farm-map plot. With a plot chosen, a blank field_name takes the plot's name.
+    plot_id: Optional[int] = None
 
     @field_validator("maturity_index", mode="before")
     @classmethod
@@ -117,6 +119,8 @@ class HarvestUpdate(BaseModel):
     spoilage_kg: Optional[float] = Field(None, ge=0)
     rejected_kg: Optional[float] = Field(None, ge=0)
     notes: Optional[str] = None
+    # Farm-map plot: sending null clears the link, leaving it out keeps it
+    plot_id: Optional[int] = None
 
     @field_validator("maturity_index", mode="before")
     @classmethod
@@ -151,6 +155,7 @@ class HarvestResponse(HarvestBase):
     grading_yield_percent: Optional[float] = None
     grading_policy_version: Optional[int] = None
     per_fruit_grading: bool = False  # grade totals come from per-fruit records; manual kg entry closed
+    plot_name: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -176,7 +181,9 @@ class FruitBatchCreate(BaseModel):
     A batch started on the per-fruit grading screen, saved together with its first
     fruit. No total is typed: the harvested weight is the sum of the graded fruit.
     """
-    field_name: str = Field(..., min_length=1, max_length=100)
+    # May be blank when a plot is chosen: the batch then takes the plot's name
+    field_name: str = Field("", max_length=100)
+    plot_id: Optional[int] = None
     harvest_date: date
     maturity_index: Optional[str] = Field(None, max_length=20)
     hormone_application_date: Optional[date] = None
@@ -912,3 +919,45 @@ class SulurPlanResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+# ── Farm map plots ───────────────────────────────────────────────────────────
+
+class PlotCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=50)
+    # GeoJSON Polygon (or a Feature holding one); null or left out = name only, not drawn yet
+    boundary: Optional[Any] = None
+    note: Optional[str] = Field(None, max_length=1000)
+
+
+class PlotUpdate(BaseModel):
+    """Only the fields sent change; boundary null clears the outline"""
+    name: Optional[str] = Field(None, min_length=1, max_length=50)
+    boundary: Optional[Any] = None
+    note: Optional[str] = Field(None, max_length=1000)
+    is_active: Optional[bool] = None
+
+
+class PlotImportItem(BaseModel):
+    name: str = Field(..., max_length=200)  # the name in the file, matched to a plot
+    geometry: Any = None
+
+
+class PlotImportPreviewRequest(BaseModel):
+    items: List[PlotImportItem] = Field(..., max_length=200)
+
+
+class PlotImportRequest(PlotImportPreviewRequest):
+    # Plots whose existing outline the admin agreed to replace; any other existing outline is kept
+    overwrite_plot_ids: List[int] = []
+
+
+class PlotNumberedCreate(BaseModel):
+    """Create "Plot 1" to "Plot <up_to>", skipping names that already exist"""
+    up_to: int = Field(..., ge=1, le=100)
+
+
+class FarmMapView(BaseModel):
+    lat: float = Field(..., ge=-90, le=90)
+    lng: float = Field(..., ge=-180, le=180)
+    zoom: int = Field(..., ge=1, le=20)

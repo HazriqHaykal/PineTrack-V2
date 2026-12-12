@@ -47,6 +47,15 @@ function LogDetails({ log }: { log: AILog }) {
         {r.explanation && <p className="mt-1">{r.explanation}</p>}
       </>
     )
+  } else if (log.prediction_type === 'crop_health_advice') {
+    const items: { title: string; priority: string }[] = Array.isArray(d.items) ? d.items : []
+    const last = d.snapshot?.latest_clear
+    body = (
+      <>
+        {last && <p>{d.snapshot.plot} · NDVI {last.ndvi} ({last.date}) · {d.snapshot.clear_readings} {tr("clear images")}</p>}
+        <ul className="mt-1 list-disc pl-4 space-y-0.5">{items.map((i, n) => <li key={n}>{i.title} <span className="text-gray-500">({trEnum(i.priority)})</span></li>)}</ul>
+      </>
+    )
   } else if (isRecommendationSet(log.prediction_type)) {
     const items: { title: string; priority: string }[] = Array.isArray(d.items) ? d.items : []
     const batches = d.snapshot?.harvest?.batches

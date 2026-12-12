@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
+import BatchPlotField from '../components/map/BatchPlotField'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle, ArrowLeft, Check, ChevronRight, History, Info, Recycle, RefreshCw, ShieldAlert, Truck, X,
@@ -516,6 +517,7 @@ export default function BatchDetails() {
     const { batch, lifecycle, quantities, transports, waste } = details
     const meta: [string, React.ReactNode][] = [
       [tr("Field"), batch.field_name],
+      [tr("Plot"), <BatchPlotField batch={batch} isAdmin={isAdmin} onChanged={load} />],
       [tr("Harvest date"), formatDate(batch.harvest_date)],
       [tr("Maturity index"), batch.maturity_index || tr("Not recorded")],
       [tr("Recorded by"), details.created_by || tr("Unknown")],

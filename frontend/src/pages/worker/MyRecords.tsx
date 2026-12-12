@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Sprout, Recycle, Plus } from 'lucide-react'
 import WorkerLayout from '../../components/layout/WorkerLayout'
+import HarvestViewSwitch, { LazyHarvestMapView, MapViewFallback, useHarvestView } from '../../components/map/HarvestViewSwitch'
 import { EmptyState, ErrorNote, PillTabs, WorkerScreen, pillPrimary, roundCard as cardCls } from '../../components/worker/ui'
 import { apiClient, apiErrorMessage } from '../../services/api'
 import GradeBadge, { GRADES, GRADE_META } from '../../components/batch/GradeBadge'
@@ -22,6 +23,8 @@ const STATUS_BADGE: Record<string, string> = {
 export default function MyRecords() {
   const navigate = useNavigate()
   const [tab, setTab] = useState<Tab>('harvest')
+  // Harvests as a list or on the farm map (read-only); the map opens on the Harvests tab
+  const [view, setView] = useHarvestView()
   const [harvests, setHarvests] = useState<Harvest[]>([])
   const [waste, setWaste] = useState<Waste[]>([])
   const [loading, setLoading] = useState(true)
@@ -46,9 +49,13 @@ export default function MyRecords() {
           { value: 'waste', label: tr("Waste"), count: waste.length },
         ]} />
 
+        {tab === 'harvest' && <HarvestViewSwitch view={view} onChange={setView} />}
+
         {error && <ErrorNote>{error}</ErrorNote>}
 
-        {loading ? (
+        {tab === 'harvest' && view === 'map' ? (
+          <React.Suspense fallback={<MapViewFallback />}><LazyHarvestMapView stacked /></React.Suspense>
+        ) : loading ? (
           <p className="text-center text-sm text-gray-400 py-8">{tr("Loading records…")}</p>
         ) : tab === 'harvest' ? (
           harvests.length === 0 ? (

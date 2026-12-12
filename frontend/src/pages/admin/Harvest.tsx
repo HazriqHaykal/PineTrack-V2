@@ -1,9 +1,11 @@
 ﻿import React, { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plus, Pencil, Trash2, X, Lightbulb, Search, Sprout, Eye, Leaf, AlertTriangle } from 'lucide-react'
+import { Plus, Pencil, Trash2, X, Lightbulb, Search, Sprout, Eye, AlertTriangle, MoreVertical } from 'lucide-react'
 import AdminLayout from '../../components/layout/AdminLayout'
+import HarvestViewSwitch, { LazyHarvestMapView, MapViewFallback, useHarvestView } from '../../components/map/HarvestViewSwitch'
 import { useCreateFromQuery } from '../../hooks/useCreateFromQuery'
-import LifecycleBadge from '../../components/batch/LifecycleBadge'
+import { LIFECYCLE_DESCRIPTIONS, LifecycleStage, STAGES, STAGE_OF, stageInfo } from '../../components/batch/LifecycleBadge'
+import Menu from '../../components/ui/Menu'
 import { GRADES, isMixed, normalizeGrade } from '../../components/batch/GradeBadge'
 import GradeSummary from '../../components/batch/GradeSummary'
 import QualityFields, { EMPTY_QUALITY, QualityInputs, qualityError, qualityInputsFrom, qualityPayload } from '../../components/batch/QualityFields'
@@ -11,9 +13,9 @@ import {
   fmtKg,
 } from '../../components/batch/grading'
 import StatusGuide from '../../components/batch/StatusGuide'
-import IconButton from '../../components/ui/IconButton'
 import { apiClient, apiErrorMessage } from '../../services/api'
-import { BatchSummary, Harvest, HarvestStatus, QualityTargets } from '../../types'
+import { BatchSummary, Harvest, HarvestStatus, PlotAlerts, QualityTargets } from '../../types'
+import { describeAlert } from '../../components/agent/alertText'
 import AppSelect from '../../components/ui/AppSelect'
 
 import { tr, trEnum } from '../../i18n'
@@ -84,10 +86,23 @@ function SectionHeading({ id, title, optional }: { id: string; title: string; op
   )
 }
 
-/** Shared look of the summary cards: white, roomy, large value */
-const KPI_CARD  = 'bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-4 min-h-[112px]'
-const KPI_LABEL = 'text-xs font-medium text-gray-500 uppercase tracking-wide leading-7'
-const KPI_VALUE = 'text-2xl sm:text-3xl font-bold tracking-tight tabular-nums mt-1'
+/**
+ * Grade column text: the grade itself ("AA"), or every grade in the batch for
+ * mixed batches ("AA, B, C"), in grade order.
+ */
+function gradeText(h: Harvest): string {
+  if (h.grading_basis === 'grade_based' && h.grade_quantities) {
+    const present = GRADES.filter((g) => (h.grade_quantities?.[g as keyof typeof h.grade_quantities] ?? 0) > 0)
+    if (present.length) return present.join(', ')
+  }
+  return normalizeGrade(h.quality_grade) ?? tr("Not graded")
+}
+
+/** Cells of the summary strip: small label, large value, optional note */
+const STAT_CELL  = 'bg-white px-5 py-4 min-w-0'
+const STAT_LABEL = 'text-xs font-medium text-gray-500'
+const STAT_VALUE = 'mt-1 text-2xl sm:text-[28px] font-bold tracking-tight tabular-nums leading-tight'
+const STAT_SUB   = 'mt-0.5 text-xs text-gray-500 truncate'
 
 function Toast({ msg, type }: { msg: string; type: 'success' | 'error' }) {
   return (
@@ -101,11 +116,14 @@ function Toast({ msg, type }: { msg: string; type: 'success' | 'error' }) {
 
 export default function HarvestPage() {
   const navigate = useNavigate()
+  const [view, setView] = useHarvestView()
   const [harvests, setHarvests]   = useState<Harvest[]>([])
   const [batchInfo, setBatchInfo] = useState<Record<number, BatchSummary>>({})
   const [loading, setLoading]     = useState(true)
   const [search, setSearch]       = useState('')
   const [gradeFilter, setGrade]   = useState('all')
+  const [plotFilter, setPlotFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | LifecycleStage>('all')
   const [modalOpen, setModal]     = useState(false)
   const [delConfirm, setDelConfirm] = useState<number | null>(null)
   const [editing, setEditing]     = useState<Harvest | null>(null)
@@ -122,6 +140,7 @@ export default function HarvestPage() {
   const [targetForm, setTargetForm] = useState({ max_spoilage_rate: '', max_rejection_rate: '' })
   const [targetsSaving, setTargetsSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const [plotAlerts, setPlotAlerts] = useState<PlotAlerts | null>(null)
 
   const showToast = (msg: string, type: 'success' | 'error') => {
     setToast({ msg, type })
@@ -151,6 +170,14 @@ export default function HarvestPage() {
   }
 
   useEffect(() => { load(); loadTargets() }, [])
+  // High-priority alerts, read-only; without them the list simply shows no warning marks
+  useEffect(() => { apiClient.getPlotAlerts().then(setPlotAlerts).catch(() => setPlotAlerts(null)) }, [])
+
+  /** Alert titles per batch id, from every alert's batch_ids */
+  const batchAlerts = new Map<number, string[]>()
+  for (const a of [...(plotAlerts?.plots ?? []).flatMap((p) => p.alerts), ...(plotAlerts?.farm_wide ?? [])]) {
+    for (const id of a.batch_ids) batchAlerts.set(id, [...(batchAlerts.get(id) ?? []), describeAlert(a).title])
+  }
 
   const openTargets = () => {
     setTargetForm({
@@ -265,13 +292,30 @@ export default function HarvestPage() {
     }
   }
 
-  const filtered = harvests.filter((h) => {
+  /** Plot shown for a batch: its farm-map plot, else the field name it was recorded with */
+  const plotOf = (h: Harvest) => h.plot_name || h.field_name || ''
+  const stageOf = (h: Harvest): LifecycleStage | null => {
+    const info = batchInfo[h.id]
+    return info ? STAGE_OF[info.lifecycle_status] : null
+  }
+  const plotOptions = [...new Set(harvests.map(plotOf).filter(Boolean))]
+    .sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))
+
+  // Search and plot first; the status pills count within that
+  const baseFiltered = harvests.filter((h) => {
     const q = search.trim().toLowerCase()
     const matchSearch = !q
-      || (h.field_name ?? '').toLowerCase().includes(q)
+      || plotOf(h).toLowerCase().includes(q)
       || (h.batch_number ?? '').toLowerCase().includes(q)
-    return matchSearch && matchesGrade(h, gradeFilter)
+    return matchSearch && (plotFilter === 'all' || plotOf(h) === plotFilter) && matchesGrade(h, gradeFilter)
   })
+  const stageCounts = baseFiltered.reduce<Partial<Record<LifecycleStage, number>>>((acc, h) => {
+    const st = stageOf(h)
+    if (st) acc[st] = (acc[st] ?? 0) + 1
+    return acc
+  }, {})
+  const filtered = statusFilter === 'all' ? baseFiltered : baseFiltered.filter((h) => stageOf(h) === statusFilter)
+  const needsGrading = harvests.filter((h) => stageOf(h) === 'recorded').length
 
   const totalQty       = filtered.reduce((s, h) => s + h.quantity_kg, 0)
   const totalSpoilage  = filtered.reduce((s, h) => s + h.spoilage_kg, 0)
@@ -286,107 +330,116 @@ export default function HarvestPage() {
   const rejectionRatePct = totalQty ? Math.round((totalRejected / totalQty) * 1000) / 10 : 0
   const spoilageOverTarget  = spoilageRatePct  > targets.max_spoilage_rate
   const rejectionOverTarget = rejectionRatePct > targets.max_rejection_rate
+  const filtersOn = !!search || plotFilter !== 'all' || gradeFilter !== 'all' || statusFilter !== 'all'
+
+  /** Per-fruit batches go to the fruit grading screen; others grade on the batch page */
+  const gradePath = (h: Harvest) => h.per_fruit_grading ? `/harvest/${h.id}/grade-fruit` : `/harvest/${h.id}`
 
   return (
     <AdminLayout>
       <div>
         {/* Page header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-7">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-6">
           <div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{tr("Harvest Management")}</h1>
-            <p className="text-sm sm:text-base text-gray-500 mt-1">{tr("Track and manage pineapple harvest batches")}</p>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{tr("Harvest")}</h1>
+            <p className="text-sm sm:text-base text-gray-500 mt-1">{tr("Record each harvest, grade it fruit by fruit, then send it on.")}</p>
           </div>
-          <button
-            onClick={openCreate}
-            className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-green-700 self-stretch sm:self-auto"
-          >
-            <Plus size={18} strokeWidth={2} /> {tr("New Harvest")}
-          </button>
+          <div className="flex flex-wrap items-center gap-3 self-stretch sm:self-auto">
+            <HarvestViewSwitch view={view} onChange={setView} />
+            <button
+              onClick={openCreate}
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 rounded-xl text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-green-700 flex-1 sm:flex-none"
+            >
+              <Plus size={18} strokeWidth={2.2} /> {tr("New harvest")}
+            </button>
+          </div>
         </div>
 
-        {/* Summary cards */}
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4 mb-7">
-          {[
-            { label: tr("Total Batches"), value: harvests.length },
-            { label: tr("Total Volume"), value: `${totalQty.toLocaleString()} kg` },
-          ].map((s) => (
-            <div key={s.label} className={KPI_CARD}>
-              <p className={KPI_LABEL}>{s.label}</p>
-              <p className={`${KPI_VALUE} text-gray-900`}>{s.value}</p>
-            </div>
-          ))}
-          <div className={`${KPI_CARD} !bg-green-50/70 !border-green-200`}>
-            <div className="flex items-start justify-between gap-2">
-            <p className={`${KPI_LABEL} text-green-900/80`}>
+        {view === 'list' ? (<>
+        {/* Summary strip: one card, five figures */}
+        <div className="mb-6 grid grid-cols-2 md:grid-cols-5 gap-px overflow-hidden rounded-2xl border border-gray-200 bg-gray-100 shadow-sm">
+          <div className={STAT_CELL}>
+            <p className={STAT_LABEL}>{tr("Batches")}</p>
+            <p className={`${STAT_VALUE} text-gray-900`}>{filtered.length}</p>
+          </div>
+          <div className={STAT_CELL}>
+            <p className={STAT_LABEL}>{tr("Total volume")}</p>
+            <p className={`${STAT_VALUE} text-gray-900`}>{fmtKg(Math.round(totalQty * 100) / 100)}</p>
+          </div>
+          <div className={`${STAT_CELL} col-span-2 md:col-span-1`}>
+            <p className={STAT_LABEL}>
               <span title={tr("Sum of marketable kg divided by sum of harvested kg, over batches with recorded grade quantities. Legacy and ungraded batches are left out.")}
-                className="cursor-help">{tr("Marketable Yield")}</span>
+                className="cursor-help">{tr("Marketable yield")}</span>
             </p>
-              <Leaf size={18} strokeWidth={1.75} className="shrink-0 text-green-700" aria-hidden />
-            </div>
-            <p className={`${KPI_VALUE} text-green-900`}>{yieldPct != null ? `${yieldPct}%` : '—'}</p>
-            <p className="text-xs text-gray-600 mt-1 truncate">
+            <p className={`${STAT_VALUE} text-green-800`}>{yieldPct != null ? `${yieldPct}%` : '—'}</p>
+            <p className={STAT_SUB}>
               {gradeBased.length ? tr("{0} marketable", fmtKg(Math.round(gradedYield * 100) / 100)) : tr("No grade-based batches")}
-              {excluded > 0 && ` · ${excluded} excluded`}
+              {excluded > 0 && ` · ${tr("{0} excluded", excluded)}`}
             </p>
           </div>
           {[
-            { label: tr("Spoilage Rate"),  rate: spoilageRatePct,  target: targets.max_spoilage_rate,  over: spoilageOverTarget },
-            { label: tr("Rejection Rate"), rate: rejectionRatePct, target: targets.max_rejection_rate, over: rejectionOverTarget },
+            { label: tr("Spoilage"), rate: spoilageRatePct,  target: targets.max_spoilage_rate,  over: spoilageOverTarget },
+            { label: tr("Rejected"), rate: rejectionRatePct, target: targets.max_rejection_rate, over: rejectionOverTarget },
           ].map((c) => (
-            <div key={c.label} className={`${KPI_CARD} ${c.over ? '!bg-orange-50/70 !border-orange-200' : ''}`}>
+            <div key={c.label} className={`${STAT_CELL} group ${c.over ? '!bg-orange-50' : ''}`}>
               <div className="flex items-start justify-between gap-2">
-                <p className={`${KPI_LABEL} ${c.over ? 'text-orange-900/80' : ''}`}>{c.label}</p>
-                <div className="flex items-center gap-0.5 -mr-1.5 -mt-1">
-                  {c.over && (
-                    <span title={tr("Above target")} className="inline-flex h-7 w-7 items-center justify-center text-orange-600">
-                      <AlertTriangle size={17} strokeWidth={1.75} aria-hidden />
-                      <span className="sr-only">{tr("Above target")}</span>
-                    </span>
-                  )}
-                <button
-                  type="button"
-                  onClick={openTargets}
-                  title={tr("Edit quality targets")}
+                <p className={STAT_LABEL}>{c.label}</p>
+                <button type="button" onClick={openTargets} title={tr("Edit quality targets")}
                   aria-label={tr("Edit {0} target", c.label.toLowerCase())}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-900 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600"
-                >
-                  <Pencil size={14} strokeWidth={1.75} />
+                  className="-mr-2 -mt-1.5 inline-flex h-7 w-7 items-center justify-center rounded-lg text-gray-300 hover:bg-gray-100 hover:text-gray-900 group-hover:text-gray-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600">
+                  <Pencil size={13} strokeWidth={1.75} />
                 </button>
-                </div>
               </div>
-              <p className={`${KPI_VALUE} ${c.over ? 'text-orange-600' : 'text-gray-900'}`}>
-                {c.rate}% <span className="text-sm font-medium text-gray-500">{tr("/ target")} {c.target}%</span>
+              <p className={`${STAT_VALUE} ${c.over ? 'text-orange-600' : 'text-gray-900'}`}>{c.rate}%</p>
+              <p className={`${STAT_SUB} ${c.over ? 'text-orange-700' : ''}`}>
+                {c.over && <AlertTriangle size={12} className="mr-1 inline -mt-0.5" aria-hidden />}
+                {c.over ? tr("Above target {0}%", c.target) : tr("Target {0}%", c.target)}
               </p>
             </div>
           ))}
         </div>
 
         {/* Filters */}
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-5">
-          <div className="relative flex-1 sm:max-w-md">
-            <Search size={17} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input
-              type="text"
-              placeholder={tr("Search by batch # or field name…")}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label={tr("Search harvests")}
-              className="w-full h-10 pl-10 pr-4 text-sm bg-white border border-gray-200 rounded-xl shadow-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent"
-            />
+        <div className="flex flex-col lg:flex-row lg:items-center gap-3 mb-4">
+          <div className="flex flex-col sm:flex-row gap-3">
+            <div className="relative sm:w-64">
+              <Search size={16} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input
+                type="text"
+                placeholder={tr("Search batch number or plot")}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                aria-label={tr("Search harvests")}
+                className="w-full h-10 pl-10 pr-4 text-sm bg-white border border-gray-200 rounded-xl shadow-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent"
+              />
+            </div>
+            <AppSelect size="sm" aria-label={tr("Filter by plot")} value={plotFilter} onChange={setPlotFilter}
+              highlighted={plotFilter !== 'all'} triggerClassName="sm:w-36"
+              options={[{ value: 'all', label: tr("All plots") }, ...plotOptions.map((p) => ({ value: p, label: p }))]} />
+            <AppSelect size="sm" aria-label={tr("Filter by grade")} value={gradeFilter} onChange={setGrade}
+              highlighted={gradeFilter !== 'all'} triggerClassName="sm:w-44"
+              options={GRADE_FILTERS} />
           </div>
-          <AppSelect size="sm" aria-label={tr("Filter by grade")} value={gradeFilter} onChange={setGrade}
-            highlighted={gradeFilter !== 'all'} triggerClassName="sm:w-60"
-            options={GRADE_FILTERS} />
-          <div className="sm:ml-auto flex items-center gap-3">
-            {(search || gradeFilter !== 'all') && (
-              <span className="text-xs text-gray-500">{filtered.length} {tr("of")} {harvests.length} {tr("batches")}</span>
-            )}
-            <StatusGuide />
+          <div role="group" aria-label={tr("Filter by status")} className="flex flex-wrap items-center gap-1.5">
+            {([['all', tr("All"), baseFiltered.length] as const,
+              ...STAGES.filter((st) => stageCounts[st.stage]).map((st) =>
+                [st.stage, st.stage === 'recorded' ? tr("Needs grading") : st.label, stageCounts[st.stage] ?? 0] as const),
+            ]).map(([value, label, count]) => {
+              const on = statusFilter === value
+              return (
+                <button key={value} type="button" aria-pressed={on} onClick={() => setStatusFilter(value)}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                    on ? 'bg-green-800 text-white' : 'bg-green-50 text-green-900 hover:bg-green-100'}`}>
+                  {label} <span className={`tabular-nums ${on ? 'text-white/80' : 'text-green-900/60'}`}>{count}</span>
+                </button>
+              )
+            })}
           </div>
+          <div className="lg:ml-auto"><StatusGuide /></div>
         </div>
 
         {/* Table */}
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm">
           {loading ? (
             <div className="flex flex-col items-center justify-center h-48 text-gray-400">
               <div className="w-8 h-8 border-2 border-green-500 border-t-transparent rounded-full animate-spin mb-3" />
@@ -399,19 +452,22 @@ export default function HarvestPage() {
               <p className="text-sm mt-1">{tr("Try adjusting filters or create a new harvest")}</p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-sm">
+            // Visible overflow on wide screens so the row menus are not clipped
+            <div className="overflow-x-auto xl:overflow-visible">
+              <table className="w-full min-w-[960px] table-fixed text-sm">
                 <thead>
-                  <tr className="border-b border-green-100 bg-green-50/60">
+                  <tr className="border-b border-gray-200 bg-green-50/60">
+                    {/* Fixed widths so every column gets an even share */}
                     {[
-                      [tr("Batch"), 'w-[28%]'],
-                      [tr("Harvested"), ''],
-                      [tr("Quantity"), 'text-right'],
-                      [tr("Grade"), ''],
-                      [tr("Lifecycle"), ''],
-                      [tr("Actions"), 'text-right'],
+                      [tr("Batch"), 'w-[15%] text-left rounded-tl-2xl'],
+                      [tr("Plot"), 'w-[12%] text-left'],
+                      [tr("Harvested"), 'w-[13%] text-left'],
+                      [tr("Quantity"), 'w-[11%] text-left'],
+                      [tr("Grade"), 'w-[12%] text-left'],
+                      [tr("Status"), 'w-[16%] text-left'],
+                      [tr("Action"), 'w-[21%] text-right rounded-tr-2xl'],
                     ].map(([h, cls]) => (
-                      <th key={h} scope="col" className={`text-left px-5 py-3.5 text-xs text-gray-700 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>
+                      <th key={h} scope="col" className={`px-5 py-3 text-[11px] text-gray-600 font-semibold uppercase tracking-wider whitespace-nowrap ${cls}`}>
                         {h}
                       </th>
                     ))}
@@ -420,34 +476,61 @@ export default function HarvestPage() {
                 <tbody>
                   {filtered.map((h) => {
                     const info = batchInfo[h.id]
+                    const stage = info ? stageInfo(info.lifecycle_status) : null
+                    const toGrade = stage?.stage === 'recorded'
                     return (
-                      <tr key={h.id} className="border-b border-gray-100 last:border-0 hover:bg-green-50/30 transition-colors">
-                        <td className="px-5 py-4">
-                          <button
-                            onClick={() => navigate(`/harvest/${h.id}`)}
-                            className="text-[15px] font-bold text-gray-900 hover:text-green-700 whitespace-nowrap tabular-nums"
-                          >
+                      <tr key={h.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50/70 transition-colors">
+                        <td className="px-5 py-3">
+                          <button onClick={() => navigate(`/harvest/${h.id}`)}
+                            className="font-bold text-gray-900 hover:text-green-700 whitespace-nowrap tabular-nums">
                             {h.batch_number}
                           </button>
-                          <p className="text-sm text-gray-500 mt-0.5 truncate max-w-[240px]" title={h.field_name}>{h.field_name}</p>
                         </td>
-                        <td className="px-5 py-4 text-gray-600 whitespace-nowrap tabular-nums">{h.harvest_date}</td>
-                        <td className="px-5 py-4 text-right text-[15px] font-bold text-gray-900 whitespace-nowrap tabular-nums">
-                          {h.quantity_kg.toLocaleString()} {tr("kg")}
+                        <td className="px-5 py-3 text-gray-700 max-w-[180px] truncate" title={plotOf(h)}>{plotOf(h) || '—'}</td>
+                        <td className="px-5 py-3 text-gray-600 whitespace-nowrap tabular-nums">{h.harvest_date}</td>
+                        <td className="px-5 py-3 font-semibold text-gray-900 whitespace-nowrap tabular-nums">
+                          {fmtKg(h.quantity_kg)}
                         </td>
-                        <td className="px-5 py-4">
-                          <GradeSummary harvest={h} />
+                        <td className="px-5 py-3 font-medium text-gray-900 whitespace-nowrap">{gradeText(h)}</td>
+                        <td className="px-5 py-3 whitespace-nowrap">
+                          {info && stage ? (
+                            <span title={`${tr(info.lifecycle_label)}: ${LIFECYCLE_DESCRIPTIONS[info.lifecycle_status] ?? ''}`}
+                              className="inline-flex items-center gap-2 text-gray-700">
+                              <span className={`h-1.5 w-1.5 rounded-full ${stage.dot}`} aria-hidden />
+                              {toGrade ? tr("Needs grading")
+                                : info.lifecycle_status === 'partially_delivered' ? tr("Part Fulfilled") : stage.label}
+                              {batchAlerts.has(h.id) && (() => {
+                                const text = tr("High-priority alert: {0}", batchAlerts.get(h.id)!.join(', '))
+                                return (
+                                  <AlertTriangle size={14} strokeWidth={2} className="shrink-0 text-red-600"
+                                    role="img" aria-label={text}><title>{text}</title></AlertTriangle>
+                                )
+                              })()}
+                            </span>
+                          ) : <span className="text-gray-400">—</span>}
                         </td>
-                        <td className="px-5 py-4">
-                          {info ? <LifecycleBadge code={info.lifecycle_status} label={tr(info.lifecycle_label)} /> : <span className="text-gray-400">—</span>}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center justify-end gap-1">
-                            <IconButton icon={Eye} label={tr("View {0}", h.batch_number)} onClick={() => navigate(`/harvest/${h.id}`)} />
-                            <IconButton icon={Lightbulb} label={tr("PineTrack Agent insights for {0}", h.batch_number)} onClick={() => openAI(h)} />
-                            <IconButton icon={Pencil} label={tr("Edit {0}", h.batch_number)} onClick={() => openEdit(h)} />
-                            <span className="mx-0.5 h-4 w-px bg-gray-200" aria-hidden />
-                            <IconButton icon={Trash2} label={tr("Delete {0}", h.batch_number)} onClick={() => setDelConfirm(h.id)} danger />
+                        <td className="px-4 py-2.5">
+                          <div className="flex items-center justify-end gap-2">
+                            {toGrade ? (
+                              <button type="button" onClick={() => navigate(gradePath(h))}
+                                className="inline-flex min-h-[36px] min-w-[92px] items-center justify-center rounded-lg bg-green-800 px-3 text-xs font-semibold text-white hover:bg-green-900">
+                                {tr("Grade now")}
+                              </button>
+                            ) : (
+                              <button type="button" onClick={() => navigate(`/harvest/${h.id}`)}
+                                className="inline-flex min-h-[36px] min-w-[92px] items-center justify-center rounded-lg border border-green-800/70 bg-white px-3 text-xs font-semibold text-green-900 hover:bg-green-50">
+                                {tr("View")}
+                              </button>
+                            )}
+                            <Menu label={tr("More actions for {0}", h.batch_number)}
+                              buttonClassName="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                              trigger={<MoreVertical size={16} />}
+                              items={[
+                                ...(toGrade ? [{ label: tr("View"), icon: <Eye size={15} />, onSelect: () => navigate(`/harvest/${h.id}`) }] : []),
+                                { label: tr("PineTrack Agent insights"), icon: <Lightbulb size={15} />, onSelect: () => openAI(h) },
+                                { label: tr("Edit"), icon: <Pencil size={15} />, onSelect: () => openEdit(h) },
+                                { label: tr("Delete"), icon: <Trash2 size={15} />, danger: true, onSelect: () => setDelConfirm(h.id) },
+                              ]} />
                           </div>
                         </td>
                       </tr>
@@ -458,6 +541,25 @@ export default function HarvestPage() {
             </div>
           )}
         </div>
+        {!loading && harvests.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-gray-500">
+            <span>{tr("Showing {0} of {1} batches.", filtered.length, harvests.length)}</span>
+            {filtersOn && (
+              <button type="button" className="font-medium text-green-800 underline underline-offset-2 hover:text-green-900"
+                onClick={() => { setSearch(''); setPlotFilter('all'); setGrade('all'); setStatusFilter('all') }}>
+                {tr("Clear filters")}
+              </button>
+            )}
+          </div>
+        )}
+        </>) : (
+          <React.Suspense fallback={<MapViewFallback />}>
+            <LazyHarvestMapView needsGrading={needsGrading ? {
+              count: needsGrading,
+              onShow: () => { setSearch(''); setPlotFilter('all'); setGrade('all'); setStatusFilter('recorded'); setView('list') },
+            } : undefined} />
+          </React.Suspense>
+        )}
       </div>
 
       {/* Create / Edit Modal */}

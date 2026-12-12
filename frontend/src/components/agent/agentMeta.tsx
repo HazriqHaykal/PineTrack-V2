@@ -9,6 +9,7 @@ export const PREDICTION_LABEL: Record<string, string> = {
   harvest_timing:       tr("Harvest Timing"),
   waste_classification: tr("Waste Classification"),
   waste_analysis:       tr("Waste Recommendation"),
+  crop_health_advice:   tr("Crop Health Advice"),
 }
 export const predictionLabel = (t: string) =>
   PREDICTION_LABEL[t] ?? trEnum(t).replace(/\b\w/g, (m) => m.toUpperCase())
