@@ -1,14 +1,17 @@
 ﻿import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, CalendarDays, Eye, List, Pencil, Plus, RefreshCw, Trash2, UserRound, X } from 'lucide-react'
+import { AlertTriangle, CalendarDays, List, MoreVertical, Pencil, Plus, RefreshCw, Search, Trash2, UserRound } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import AdminLayout from '../../components/layout/AdminLayout'
 import { useCreateFromQuery } from '../../hooks/useCreateFromQuery'
 import { useFarmToday } from '../../hooks/useFarmToday'
-import IconButton from '../../components/ui/IconButton'
+import Menu from '../../components/ui/Menu'
+import DateRangeFilter from '../../components/ui/DateRangeFilter'
+import FilterPills from '../../components/ui/FilterPills'
 import { ConfirmDialog, Dialog, btnPrimary, btnSecondary } from '../../components/ui/Dialog'
 import MonthCalendar from '../../components/schedule/MonthCalendar'
 import TaskDetailsDialog, { TaskLinks } from '../../components/schedule/TaskDetailsDialog'
 import TaskProgressPanel from '../../components/schedule/TaskProgressPanel'
+import WorkerPerformance from '../../components/schedule/WorkerPerformance'
 import { statusMeta as transportStatusMeta } from '../../components/transport/TransportStatus'
 import {
   LEGACY_CATEGORIES, OverdueBadge, POST_HARVEST_CATEGORIES, PRIORITIES, PriorityBadge,
@@ -126,6 +129,7 @@ export default function SchedulePage() {
   const [month, setMonth]       = useState(() => today.slice(0, 7))
   const [selectedDay, setSelectedDay] = useState(today)
 
+  const [search, setSearch]     = useState('')
   const [statusF, setStatusF]   = useState<'all' | TaskStatus>('all')
   const [categoryF, setCategoryF] = useState('all')
   const [workerF, setWorkerF]   = useState('all')
@@ -309,17 +313,23 @@ export default function SchedulePage() {
     : quick === 'high' ? t.priority === 'high' && t.status === 'pending' && t.assigned_date <= today
     : isOpen(t) && t.worker_active === false
 
-  const calendarTasks = tasks.filter((t) => matchesFilters(t, filters, false))
-  const listTasks = tasks.filter((t) => matchesFilters(t, filters) && matchesQuick(t)).sort((a, b) => byDateTime(b, a))
+  const q = search.trim().toLowerCase()
+  const matchesSearch = (t: Schedule) => !q
+    || [taskTitle(t), taskLabel(t.task_type), t.worker_name].some((v) => (v ?? '').toLowerCase().includes(q))
+  const calendarTasks = tasks.filter((t) => matchesFilters(t, filters, false) && matchesSearch(t))
+  const listTasks = tasks.filter((t) => matchesFilters(t, filters) && matchesQuick(t) && matchesSearch(t)).sort((a, b) => byDateTime(b, a))
+  // Status pill counts: every other filter applied, status left open
+  const statusBase = tasks.filter((t) => matchesFilters(t, { ...filters, status: 'all' }, view === 'list')
+    && (view === 'calendar' || matchesQuick(t)) && matchesSearch(t))
+  const statusCount = (s: TaskStatus) => statusBase.filter((t) => t.status === s).length
   const dayTasks = calendarTasks.filter((t) => t.assigned_date === selectedDay).sort(byDateTime)
 
-  const filtersActive = statusF !== 'all' || categoryF !== 'all' || priorityF !== 'all' || workerF !== 'all'
+  const filtersActive = !!q || statusF !== 'all' || categoryF !== 'all' || priorityF !== 'all' || workerF !== 'all'
     || quick !== 'none' || (view === 'list' && (!!fromF || !!toF))
   const clearFilters = () => {
-    setStatusF('all'); setCategoryF('all'); setPriorityF('all'); setWorkerF('all'); setFromF(''); setToF('')
+    setSearch(''); setStatusF('all'); setCategoryF('all'); setPriorityF('all'); setWorkerF('all'); setFromF(''); setToF('')
     chooseQuick('none')
   }
-  const rangeError = fromF && toF && fromF > toF ? tr("The start date is after the end date.") : null
 
   const weekEnd = addDays(today, 6)
   const monthAgo = addDays(today, -29)
@@ -351,7 +361,7 @@ export default function SchedulePage() {
         className="w-full text-left rounded-lg border border-gray-200 px-3 py-2.5 hover:border-gray-300 hover:bg-gray-50 transition-colors">
         <div className="flex items-start justify-between gap-2">
           <p className={`text-sm font-semibold ${t.status === 'cancelled' ? 'text-gray-500 line-through' : 'text-gray-900'}`}>{taskTitle(t)}</p>
-          <TaskStatusBadge status={t.status} />
+          <TaskStatusBadge status={t.status} plain />
         </div>
         <p className="mt-0.5 text-xs text-gray-600">
           {t.scheduled_time ? <span className="tabular-nums">{formatTime(t.scheduled_time)} · </span> : tr("Any time · ")}
@@ -369,32 +379,44 @@ export default function SchedulePage() {
     <AdminLayout>
       <div>
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-6">
           <div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{tr("Post-Harvest Scheduling")}</h1>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{tr("Scheduling")}</h1>
             <p className="text-sm sm:text-base text-gray-500 mt-1">{tr("Plan post-harvest activities and monitor assigned workers.")}</p>
           </div>
-          <button onClick={() => openCreate(view === 'calendar' ? selectedDay : undefined)}
-            className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors self-start sm:self-auto">
-            <Plus size={16} strokeWidth={2} /> {tr("New Task")}
-          </button>
+          <div className="flex flex-wrap items-center gap-3 self-stretch sm:self-auto">
+            <div role="group" aria-label={tr("View")} className="inline-flex rounded-xl bg-green-50 p-1">
+              {([['calendar', tr("Calendar"), CalendarDays], ['list', tr("List"), List]] as const).map(([v, label, Icon]) => (
+                <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v)}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 text-sm font-semibold transition-colors ${
+                    view === v ? 'bg-green-900 text-white' : 'text-green-900 hover:bg-green-100'}`}>
+                  <Icon size={15} /> {label}
+                </button>
+              ))}
+            </div>
+            <button onClick={() => openCreate(view === 'calendar' ? selectedDay : undefined)}
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 rounded-xl text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-green-700 flex-1 sm:flex-none">
+              <Plus size={18} strokeWidth={2.2} /> {tr("New Task")}
+            </button>
+          </div>
         </div>
 
         {/* Summary */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-2">
+        {/* Summary strip: one card, four figures */}
+        <div className="mb-2 grid grid-cols-2 lg:grid-cols-4 gap-px overflow-hidden rounded-2xl border border-gray-200 bg-gray-100 shadow-sm">
           {cards.map((c) => {
             const body = (
               <>
-                <p className="text-xs font-medium text-gray-600 uppercase tracking-wide">{c.label}</p>
-                <p className={`text-2xl sm:text-3xl font-bold tracking-tight mt-1 tabular-nums ${c.value ? c.tone : 'text-gray-900'}`}>{loading ? '—' : c.value}</p>
-                <p className="text-xs text-gray-500 mt-0.5">{c.period}</p>
+                <p className="text-xs font-medium text-gray-500">{c.label}</p>
+                <p className={`mt-1 text-2xl sm:text-[28px] font-bold tracking-tight tabular-nums leading-tight ${c.value ? c.tone : 'text-gray-900'}`}>{loading ? '—' : c.value}</p>
+                <p className="mt-0.5 text-xs text-gray-500 truncate">{c.period}</p>
               </>
             )
             return c.onClick && c.value ? (
               <button key={c.label} onClick={c.onClick}
-                className="text-left bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-4 hover:border-gray-300 transition-colors">{body}</button>
+                className="text-left bg-white px-5 py-4 min-w-0 hover:bg-gray-50 transition-colors">{body}</button>
             ) : (
-              <div key={c.label} className="bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-4">{body}</div>
+              <div key={c.label} className="bg-white px-5 py-4 min-w-0">{body}</div>
             )
           })}
         </div>
@@ -405,42 +427,31 @@ export default function SchedulePage() {
 
         <TaskProgressPanel refreshKey={tasks} />
 
-        {/* Toolbar */}
-        <div className="flex flex-col xl:flex-row xl:items-end gap-3 mb-5">
-          <div role="tablist" aria-label={tr("View")} className="inline-flex self-start rounded-lg border border-gray-200 bg-white p-1">
-            {([['calendar', tr("Calendar"), CalendarDays], ['list', tr("List"), List]] as const).map(([v, label, Icon]) => (
-              <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}
-                className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-sm font-medium transition-colors ${
-                  view === v ? 'bg-green-700 text-white' : 'text-gray-700 hover:bg-gray-100'
-                }`}>
-                <Icon size={15} strokeWidth={1.75} /> {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-end gap-2 xl:ml-auto">
-            <FilterSelect label={tr("Status")} value={statusF} onChange={(v) => setStatusF(v as 'all' | TaskStatus)}
-              options={[['all', tr("All statuses")], ...TASK_STATUSES.map((s) => [s, TASK_STATUS_META[s].label] as [string, string])]} />
-            <FilterSelect label={tr("Priority")} value={priorityF} onChange={setPriorityF}
-              options={[['all', tr("All priorities")], ...PRIORITIES.map((p) => [p, trEnum(p).replace(/^\w/, (c) => c.toUpperCase())] as [string, string])]} />
-            <FilterSelect label={tr("Category")} value={categoryF} onChange={setCategoryF}
-              options={[['all', tr("All categories")], ...ALL_CATEGORIES.map((c) => [c.value, c.label] as [string, string])]} />
-            <FilterSelect label={tr("Worker")} value={workerF} onChange={setWorkerF}
+        {/* Filters: search and selects, then status pills (Harvest layout) */}
+        <div className="mb-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3">
+            <div className="relative sm:w-64">
+              <Search size={16} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input type="text" placeholder={tr("Search task or worker")} value={search}
+                onChange={(e) => setSearch(e.target.value)} aria-label={tr("Search tasks")}
+                className="w-full h-10 pl-10 pr-4 text-sm bg-white border border-gray-200 rounded-xl shadow-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent" />
+            </div>
+            <FilterSelect label={tr("Worker")} value={workerF} onChange={setWorkerF} width="sm:w-44"
               options={[['all', tr("All workers")], ...workerOptions.map(([id, name]) => [String(id), name] as [string, string])]} />
+            <FilterSelect label={tr("Category")} value={categoryF} onChange={setCategoryF} width="sm:w-48"
+              options={[['all', tr("All categories")], ...ALL_CATEGORIES.map((c) => [c.value, c.label] as [string, string])]} />
+            <FilterSelect label={tr("Priority")} value={priorityF} onChange={setPriorityF} width="sm:w-40"
+              options={[['all', tr("All priorities")], ...PRIORITIES.map((p) => [p, trEnum(p).replace(/^\w/, (c) => c.toUpperCase())] as [string, string])]} />
             {view === 'list' && (
-              <>
-                <DateFilter label={tr("From")} value={fromF} onChange={setFromF} />
-                <DateFilter label={tr("To")} value={toF} onChange={setToF} />
-              </>
-            )}
-            {filtersActive && (
-              <button onClick={clearFilters} className="h-10 inline-flex items-center gap-1 px-2 text-sm font-medium text-gray-600 hover:text-gray-900">
-                <X size={14} /> {tr("Clear")}
-              </button>
+              <DateRangeFilter from={fromF} to={toF} onChange={(f, t) => { setFromF(f); setToF(t) }} className="sm:w-52" />
             )}
           </div>
+          <FilterPills value={statusF} onChange={setStatusF} loading={loading}
+            pills={[
+              { value: 'all' as const, label: tr("All"), count: statusBase.length },
+              ...TASK_STATUSES.map((st) => ({ value: st, label: TASK_STATUS_META[st].label, count: statusCount(st), dot: TASK_STATUS_META[st].dot })),
+            ]} />
         </div>
-        {rangeError && view === 'list' && <p className="-mt-3 mb-4 text-xs text-red-700">{rangeError}</p>}
         {quick !== 'none' && (
           <p className="-mt-2 mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
             {quick === 'overdue' ? tr("Showing overdue tasks only.")
@@ -457,12 +468,12 @@ export default function SchedulePage() {
 
         {/* Body */}
         {loading ? (
-          <div className="flex flex-col items-center justify-center h-64 bg-white rounded-xl border border-gray-100 text-sm text-gray-500">
-            <div className="w-8 h-8 border-2 border-green-600 border-t-transparent rounded-full animate-spin mb-3" />
+          <div className="flex flex-col items-center justify-center h-64 bg-white rounded-2xl border border-gray-200 shadow-sm text-gray-400">
+            <div className="w-8 h-8 border-2 border-green-500 border-t-transparent rounded-full animate-spin mb-3" />
             {tr("Loading tasks…")}
           </div>
         ) : loadError ? (
-          <div className="flex flex-col items-center justify-center h-64 bg-white rounded-xl border border-gray-100 text-center px-4">
+          <div className="flex flex-col items-center justify-center h-64 bg-white rounded-2xl border border-gray-200 shadow-sm text-center px-4">
             <AlertTriangle size={30} className="text-gray-300 mb-2" />
             <p className="font-medium text-gray-800">{tr("Could not load tasks")}</p>
             <p className="text-sm text-gray-500 mt-1">{loadError}</p>
@@ -472,11 +483,11 @@ export default function SchedulePage() {
           </div>
         ) : view === 'calendar' ? (
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-5">
-            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4">
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4">
               <MonthCalendar tasks={calendarTasks} today={today} month={month} onMonthChange={setMonth}
                 selected={selectedDay} onSelect={setSelectedDay} onOpenTask={setViewing} />
             </div>
-            <aside className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 self-start" aria-live="polite">
+            <aside className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 self-start" aria-live="polite">
               <div className="flex items-start justify-between gap-2 mb-3">
                 <div>
                   <h3 className="text-sm font-semibold text-gray-900">{selectedDay === today ? tr("Today") : formatDay(selectedDay, { weekday: 'long' })}</h3>
@@ -497,7 +508,7 @@ export default function SchedulePage() {
             </aside>
           </div>
         ) : (
-          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm">
             {listTasks.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-48 text-center px-4">
                 <p className="font-medium text-gray-800">{tasks.length === 0 ? tr("No tasks yet") : tr("No tasks match these filters")}</p>
@@ -506,44 +517,55 @@ export default function SchedulePage() {
                   : <button onClick={clearFilters} className="mt-2 text-sm font-medium text-green-800 hover:underline">{tr("Clear filters")}</button>}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[820px] text-sm">
+              // Visible overflow on wide screens so the row menus are not clipped
+              <div className="overflow-x-auto xl:overflow-visible">
+                <table className="w-full min-w-[960px] table-fixed text-sm">
                   <thead>
-                    <tr className="border-b border-green-100 bg-green-50/60">
-                      {[[tr("Task"), 'w-[34%]'], [tr("Scheduled"), ''], [tr("Worker"), ''], [tr("Priority"), ''], [tr("Status"), ''], [tr("Actions"), 'text-right']].map(([h, cls]) => (
-                        <th key={h} className={`text-left px-5 py-3.5 text-xs text-gray-700 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>{h}</th>
+                    <tr className="border-b border-gray-200 bg-green-50/60">
+                      {[
+                        [tr("Task"), 'w-[28%] text-left rounded-tl-2xl'], [tr("Scheduled"), 'w-[17%] text-left'], [tr("Worker"), 'w-[13%] text-left'],
+                        [tr("Priority"), 'w-[10%] text-left'], [tr("Status"), 'w-[13%] text-left'], [tr("Action"), 'w-[19%] text-right rounded-tr-2xl'],
+                      ].map(([h, cls]) => (
+                        <th key={h} scope="col" className={`px-5 py-3 text-[11px] text-gray-600 font-semibold uppercase tracking-wider whitespace-nowrap ${cls}`}>{h}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
                     {listTasks.map((t) => (
-                      <tr key={t.id} className="border-b border-gray-100 last:border-0 hover:bg-green-50/30">
-                        <td className="px-5 py-4">
-                          <button onClick={() => setViewing(t)} className="text-left">
-                            <span className={`font-semibold hover:text-green-800 ${t.status === 'cancelled' ? 'text-gray-500 line-through' : 'text-gray-900'}`}>{taskTitle(t)}</span>
-                            <span className="block max-w-[340px] truncate text-xs text-gray-500 mt-0.5">{taskLabel(t.task_type)}</span>
+                      <tr key={t.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50/70 transition-colors">
+                        <td className="px-5 py-3">
+                          <button onClick={() => setViewing(t)} className="block max-w-full text-left">
+                            <span className={`block truncate font-bold hover:text-green-700 ${t.status === 'cancelled' ? 'text-gray-500 line-through' : 'text-gray-900'}`}>{taskTitle(t)}</span>
+                            <span className="block truncate text-xs text-gray-500 mt-0.5">{taskLabel(t.task_type)}</span>
                           </button>
                           <div className="mt-1"><TaskLinks task={t} linked /></div>
                         </td>
-                        <td className="px-5 py-4 whitespace-nowrap text-gray-700">
+                        <td className="px-5 py-3 whitespace-nowrap text-gray-600">
                           <span className="tabular-nums">{formatDay(t.assigned_date, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
                           {t.scheduled_time && <span className="tabular-nums text-gray-500"> · {formatTime(t.scheduled_time)}</span>}
                           {isOverdue(t, today) && <span className="ml-2"><OverdueBadge /></span>}
                         </td>
-                        <td className="px-5 py-4 whitespace-nowrap text-gray-700">
+                        <td className="px-5 py-3 truncate text-gray-700">
                           {t.worker_name || tr("Worker #{0}", t.worker_id)}
                           {t.worker_active === false && isOpen(t) && <span className="block text-[11px] text-amber-800">{tr("Deactivated")}</span>}
                         </td>
-                        <td className="px-5 py-4"><PriorityBadge priority={t.priority} /></td>
-                        <td className="px-5 py-4"><TaskStatusBadge status={t.status} /></td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center justify-end gap-1">
-                            <IconButton icon={Eye} label={tr("View details of task #{0}", t.id)} onClick={() => setViewing(t)} />
-                            <IconButton icon={Pencil} label={tr("Edit task #{0}", t.id)} onClick={() => openEdit(t)} />
-                            <IconButton icon={UserRound} label={tr("Reassign task #{0}", t.id)} onClick={() => openReassign(t)}
-                              disabled={!isOpen(t)} disabledReason={tr("Only open tasks can be reassigned")} />
-                            <span className="mx-0.5 h-4 w-px bg-gray-200" aria-hidden />
-                            <IconButton icon={Trash2} label={tr("Delete task #{0}", t.id)} danger onClick={() => setDeleting(t)} />
+                        <td className="px-5 py-3"><PriorityBadge priority={t.priority} /></td>
+                        <td className="px-5 py-3"><TaskStatusBadge status={t.status} plain /></td>
+                        <td className="px-4 py-2.5">
+                          <div className="flex items-center justify-end gap-2">
+                            <button type="button" onClick={() => setViewing(t)}
+                              className="inline-flex min-h-[36px] min-w-[92px] items-center justify-center rounded-lg border border-green-800/70 bg-white px-3 text-xs font-semibold text-green-900 hover:bg-green-50">
+                              {tr("View")}
+                            </button>
+                            <Menu label={tr("More actions for task #{0}", t.id)}
+                              buttonClassName="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                              trigger={<MoreVertical size={16} />}
+                              items={[
+                                { label: tr("Edit"), icon: <Pencil size={15} />, onSelect: () => openEdit(t) },
+                                { label: tr("Reassign"), icon: <UserRound size={15} />, onSelect: () => openReassign(t),
+                                  disabled: !isOpen(t), hint: isOpen(t) ? undefined : tr("Only open tasks can be reassigned") },
+                                { label: tr("Delete"), icon: <Trash2 size={15} />, danger: true, onSelect: () => setDeleting(t) },
+                              ]} />
                           </div>
                         </td>
                       </tr>
@@ -554,9 +576,19 @@ export default function SchedulePage() {
             )}
           </div>
         )}
-        {!loading && !loadError && view === 'list' && filtersActive && listTasks.length > 0 && (
-          <p className="mt-3 text-xs text-gray-500">{tr("Showing")} {listTasks.length} {tr("of")} {tasks.length} {tr("tasks")}</p>
+        {!loading && !loadError && tasks.length > 0 && (view === 'list' || filtersActive) && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-gray-500">
+            {view === 'list' && <span>{tr("Showing {0} of {1} tasks.", listTasks.length, tasks.length)}</span>}
+            {filtersActive && (
+              <button type="button" className="font-medium text-green-800 underline underline-offset-2 hover:text-green-900" onClick={clearFilters}>
+                {tr("Clear filters")}
+              </button>
+            )}
+          </div>
         )}
+
+        {/* Tasks per worker, last 6 months (moved from the Dashboard) */}
+        <WorkerPerformance />
       </div>
 
       <TaskDetailsDialog task={viewing} today={today} onClose={() => setViewing(null)}
@@ -723,26 +755,11 @@ export default function SchedulePage() {
   )
 }
 
-function FilterSelect({ label, value, onChange, options }: {
-  label: string; value: string; onChange: (v: string) => void; options: [string, string][]
+function FilterSelect({ label, value, onChange, options, width }: {
+  label: string; value: string; onChange: (v: string) => void; options: [string, string][]; width: string
 }) {
   return (
-    <div className="flex flex-col gap-1">
-      <span className="text-[11px] font-medium text-gray-500" aria-hidden>{label}</span>
-      <AppSelect size="sm" aria-label={label} value={value} onChange={onChange} highlighted={value !== 'all'}
-        triggerClassName="min-w-[9rem]" options={options.map(([v, l]) => ({ value: v, label: l }))} />
-    </div>
-  )
-}
-
-function DateFilter({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="text-[11px] font-medium text-gray-500">{label}</span>
-      <input type="date" value={value} onChange={(e) => onChange(e.target.value)}
-        className={`h-10 px-3 text-sm border rounded-xl shadow-sm bg-white focus:outline-none focus:ring-2 focus:ring-green-600 ${
-          value ? 'border-green-600 text-gray-900' : 'border-gray-200 text-gray-700'
-        }`} />
-    </label>
+    <AppSelect size="sm" aria-label={label} value={value} onChange={onChange} highlighted={value !== 'all'}
+      triggerClassName={width} options={options.map(([v, l]) => ({ value: v, label: l }))} />
   )
 }

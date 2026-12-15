@@ -1,19 +1,19 @@
 ﻿import React, { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, Clock, Eye, Lightbulb, Pencil, Plus, RefreshCw, Recycle, Search, SlidersHorizontal, Trash2, X,
+  AlertTriangle, CheckCircle2, ChevronDown, Lightbulb, MoreVertical, Pencil, Plus, RefreshCw, Search, Trash2,
 } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
-import * as Popover from '@radix-ui/react-popover'
 import AdminLayout from '../../components/layout/AdminLayout'
 import { useCreateFromQuery } from '../../hooks/useCreateFromQuery'
-import IconButton from '../../components/ui/IconButton'
+import Menu from '../../components/ui/Menu'
+import DateRangeFilter from '../../components/ui/DateRangeFilter'
+import FilterPills from '../../components/ui/FilterPills'
 import { ConfirmDialog, Dialog, btnPrimary, btnSecondary } from '../../components/ui/Dialog'
 import { RecommendationDetails, SafetyNotice, ValuationBreakdown } from '../../components/waste/RecommendationCard'
 import HandlingFields from '../../components/waste/HandlingFields'
 import {
   CLASSIFICATIONS, HANDLING_METHODS, LOSS_CAUSES, LOSS_STAGES, causeLabel, classLabel, handlingLabel,
-  methodLabel, stageLabel, typeLabel, valuationFor, WASTE_TYPES,
+  stageLabel, typeLabel, valuationFor, WASTE_TYPES,
 } from '../../components/waste/wasteMeta'
 import { apiClient, apiErrorMessage } from '../../services/api'
 import {
@@ -202,31 +202,32 @@ export default function WastePage() {
   const pending = records.filter((w) => !current(w)) // never analysed, or outdated
 
   const q = search.trim().toLowerCase()
-  const filtered = records.filter((w) => {
+  /** Every filter except handling, which the pills count within */
+  const baseFiltered = records.filter((w) => {
     const date = (w.waste_date || w.created_at).slice(0, 10)
-    const method = methodOf(w)
     return (!q || [typeLabel(w.waste_type), w.batch_number, handlingLabel(w), causeLabel(w.loss_cause), w.notes, current(w)?.action]
       .some((v) => (v ?? '').toLowerCase().includes(q)))
       && (typeF === 'all' || w.waste_type === typeF)
       && (causeF === 'all' || (causeF === 'pest' ? PEST.includes(w.loss_cause as LossCause)
         : causeF === 'not_recorded' ? !w.loss_cause : w.loss_cause === causeF))
-      && (handlingF === 'all' || (handlingF === 'not_recorded' ? !method && !w.disposal_method
-        : handlingF === 'legacy_text' ? !method && !!w.disposal_method : method === handlingF))
       && (!fromF || date >= fromF) && (!toF || date <= toF)
   })
+  const matchesHandling = (w: Waste, h: string) => {
+    const method = methodOf(w)
+    return h === 'all' || (h === 'not_recorded' ? !method && !w.disposal_method
+      : h === 'legacy_text' ? !method && !!w.disposal_method : method === h)
+  }
+  const filtered = baseFiltered.filter((w) => matchesHandling(w, handlingF))
+  const handlingCount = (h: string) => baseFiltered.filter((w) => matchesHandling(w, h)).length
   const causeName = (c: string) => c === 'pest' ? tr("Pests or rodents") : c === 'not_recorded' ? tr("Not recorded") : causeLabel(c)
-  const handlingName = (h: string) =>
-    h === 'not_recorded' ? tr("Not recorded") : h === 'legacy_text' ? tr("Other (older free-text note)") : methodLabel(h) ?? h
-  /** Advanced filters: counted on the Filters button and shown as removable chips */
+  /** Active filters besides search */
   const activeChips = [
     typeF !== 'all' && { key: 'type', label: tr("Type"), value: typeLabel(typeF), clear: () => setTypeF('all') },
     causeF !== 'all' && { key: 'cause', label: tr("Cause"), value: causeName(causeF), clear: () => setCauseF('all') },
-    handlingF !== 'all' && { key: 'handling', label: tr("Handling"), value: handlingName(handlingF), clear: () => setHandlingF('all') },
     (fromF || toF) && { key: 'date', label: tr("Date"), value: `${fromF ? dateFmt(fromF) : '…'} – ${toF ? dateFmt(toF) : '…'}`, clear: () => { setFromF(''); setToF('') } },
   ].filter((c): c is { key: string; label: string; value: string; clear: () => void } => !!c)
-  const filtersActive = !!q || activeChips.length > 0
-  const clearAdvanced = () => { setTypeF('all'); setCauseF('all'); setHandlingF('all'); setFromF(''); setToF('') }
-  const clearFilters = () => { setSearch(''); clearAdvanced() }
+  const filtersActive = !!q || activeChips.length > 0 || handlingF !== 'all'
+  const clearFilters = () => { setSearch(''); setTypeF('all'); setCauseF('all'); setHandlingF('all'); setFromF(''); setToF('') }
 
   // ── Form ──
 
@@ -317,20 +318,28 @@ export default function WastePage() {
   // ── Render helpers ──
 
   const batchCell = (w: Waste) => w.harvest_id
-    ? <Link to={`/harvest/${w.harvest_id}`} onClick={(e) => e.stopPropagation()} className="font-semibold text-gray-900 hover:text-green-800 tabular-nums">{w.batch_number ?? `#${w.harvest_id}`}</Link>
+    ? <Link to={`/harvest/${w.harvest_id}`} onClick={(e) => e.stopPropagation()} className="font-semibold text-gray-900 hover:text-green-700 tabular-nums">{w.batch_number ?? `#${w.harvest_id}`}</Link>
     : <span className="inline-flex px-2 py-0.5 rounded-md bg-gray-100 text-xs font-medium text-gray-600">{tr("Unlinked")}</span>
 
   /** Only the handling actually recorded; a suggestion is flagged, never shown as done */
   const handlingCell = (w: Waste) => {
     const recorded = handlingLabel(w)
-    if (recorded) return <span className="text-gray-900">{recorded}</span>
+    if (recorded) {
+      return (
+        <span className="inline-flex max-w-full items-center gap-2 text-gray-700" title={recorded}>
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-green-600" aria-hidden />
+          <span className="truncate">{recorded}</span>
+        </span>
+      )
+    }
     if (analysing.has(w.id)) return <span className="inline-flex items-center gap-1.5 text-xs text-gray-500"><RefreshCw size={12} className="animate-spin" />{tr("Analysing…")}</span>
     return (
-      <span className="inline-flex flex-wrap items-center gap-1.5">
-        <span className="text-gray-400">{tr("Not recorded")}</span>
+      <span className="inline-flex items-center gap-2 text-gray-700">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-orange-500" aria-hidden />
+        {tr("Not recorded")}
         {current(w) && (
-          <span className="rounded-md bg-orange-50 px-1.5 py-0.5 text-[11px] font-medium text-orange-800 ring-1 ring-inset ring-orange-200">
-            {tr("Suggestion ready")}
+          <span title={tr("Suggestion ready")}>
+            <Lightbulb size={14} strokeWidth={2} className="shrink-0 text-orange-600" aria-label={tr("Suggestion ready")} />
           </span>
         )}
       </span>
@@ -408,24 +417,22 @@ export default function WastePage() {
   const awaitingKg = byHandling ? Math.round((byHandling.not_recorded ?? 0) * 10) / 10 : null
   const recordedPct = stats && stats.total_waste_kg > 0 && handlingRecordedKg != null
     ? Math.round((handlingRecordedKg / stats.total_waste_kg) * 100) : null
-  const kpis: { label: string; value: string; sub: string; icon: LucideIcon; tone: string; onClick?: () => void; active?: boolean; bar?: number }[] = [
-    { label: tr("Total waste"), value: stats ? kgFmt(stats.total_waste_kg) : '—', sub: tr("{0} records", stats?.total_records ?? 0),
-      icon: Recycle, tone: 'bg-gray-100 text-gray-600' },
+  const kpis: { label: string; value: string; sub: string; onClick?: () => void; active?: boolean; bar?: number; warn?: boolean }[] = [
+    { label: tr("Total waste"), value: stats ? kgFmt(stats.total_waste_kg) : '—', sub: tr("{0} records", stats?.total_records ?? 0) },
     ...(handlingRecordedKg != null ? [{
       label: tr("Handling recorded"), value: kgFmt(handlingRecordedKg),
       sub: recordedPct != null ? tr("{0}% of waste has a recorded handling method", recordedPct) : tr("Suggestions are not counted"),
-      icon: CheckCircle2, tone: 'bg-green-50 text-green-700', bar: recordedPct ?? undefined,
+      bar: recordedPct ?? undefined,
     }] : []),
     ...(awaitingKg != null ? [{
       label: tr("Awaiting handling"), value: kgFmt(awaitingKg),
       sub: awaitingKg > 0 ? tr("No handling recorded yet · view") : tr("Every record has a handling method"),
-      icon: Clock, tone: awaitingKg > 0 ? 'bg-orange-50 text-orange-600' : 'bg-gray-100 text-gray-500',
+      warn: awaitingKg > 0,
       onClick: awaitingKg > 0 ? () => setHandlingF(handlingF === 'not_recorded' ? 'all' : 'not_recorded') : undefined,
       active: handlingF === 'not_recorded',
     }] : []),
     { label: tr("Top cause"), value: stats?.top_cause ? causeLabel(stats.top_cause.cause) : '—',
       sub: stats?.top_cause ? tr("{0} · view records", kgFmt(stats.top_cause.kg)) : tr("No causes recorded yet"),
-      icon: AlertTriangle, tone: 'bg-amber-50 text-amber-700',
       onClick: stats?.top_cause ? () => { const c = stats.top_cause!.cause; setCauseF(causeF === c ? 'all' : c) } : undefined,
       active: !!stats?.top_cause && causeF === stats.top_cause.cause },
   ]
@@ -434,129 +441,73 @@ export default function WastePage() {
     <AdminLayout>
       <div>
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-6">
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{tr("Waste Management")}</h1>
             <p className="text-sm sm:text-base text-gray-500 mt-1">{tr("Record waste, review the records and decide how to handle it.")}</p>
           </div>
           <button onClick={openCreate}
-            className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors self-stretch sm:self-auto">
-            <Plus size={18} strokeWidth={2} /> {tr("Log Waste")}
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 rounded-xl text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-green-700 self-stretch sm:self-auto">
+            <Plus size={18} strokeWidth={2.2} /> {tr("Log Waste")}
           </button>
         </div>
 
-        {/* KPIs */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+        {/* Summary strip: one card, four figures */}
+        <div className="mb-6 grid grid-cols-2 lg:grid-cols-4 gap-px overflow-hidden rounded-2xl border border-gray-200 bg-gray-100 shadow-sm">
           {kpis.map((c) => {
-            const Icon = c.icon
             const body = (
               <>
-                <div className="flex items-start justify-between gap-2">
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">{c.label}</p>
-                  <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${c.tone}`} aria-hidden>
-                    <Icon size={15} strokeWidth={1.75} />
-                  </span>
-                </div>
-                <p className="-mt-0.5 text-xl sm:text-2xl font-bold tracking-tight text-gray-900 tabular-nums truncate">{loading ? '—' : c.value}</p>
+                <p className="text-xs font-medium text-gray-500">{c.label}</p>
+                <p className={`mt-1 text-2xl sm:text-[28px] font-bold tracking-tight tabular-nums leading-tight truncate ${c.warn ? 'text-orange-600' : 'text-gray-900'}`}>{loading ? '—' : c.value}</p>
                 {c.bar != null && (
                   <span className="mt-1.5 block h-1 rounded-full bg-gray-100" aria-hidden>
                     <span className="block h-1 rounded-full bg-green-600" style={{ width: `${Math.min(c.bar, 100)}%` }} />
                   </span>
                 )}
-                <p className="mt-1 text-xs text-gray-500 truncate">{c.sub}</p>
+                <p className={`mt-0.5 text-xs truncate ${c.warn ? 'text-orange-700' : 'text-gray-500'}`}>{c.sub}</p>
               </>
             )
-            const cls = `text-left bg-white rounded-xl border shadow-sm px-4 py-3 min-w-0 ${c.active ? 'border-green-600 ring-1 ring-green-600' : 'border-gray-100'}`
+            const cls = `text-left px-5 py-4 min-w-0 ${c.active ? 'bg-green-50' : c.warn ? 'bg-orange-50' : 'bg-white'}`
             return c.onClick ? (
               <button key={c.label} type="button" onClick={c.onClick} aria-pressed={c.active}
                 title={c.active ? tr("Clear this filter") : tr("Show these records")}
-                className={`${cls} hover:border-gray-300 transition-colors`}>{body}</button>
+                className={`${cls} hover:bg-gray-50 transition-colors`}>{body}</button>
             ) : <div key={c.label} className={cls}>{body}</div>
           })}
         </div>
 
-        {/* Search + Filters */}
-        <div className="mb-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[12rem] sm:max-w-md">
-              <Search size={17} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input type="text" placeholder={tr("Search type, batch, cause, handling or notes…")} value={search}
+        {/* Filters: search and selects, then handling pills (Harvest layout) */}
+        <div className="mb-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3">
+            <div className="relative sm:w-64">
+              <Search size={16} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input type="text" placeholder={tr("Search batch, cause or notes")} value={search}
                 onChange={(e) => setSearch(e.target.value)} aria-label={tr("Search waste records")}
-                className="w-full h-10 pl-10 pr-8 text-sm bg-white border border-gray-200 rounded-xl shadow-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-600 focus:border-transparent" />
-              {search && (
-                <button onClick={() => setSearch('')} aria-label={tr("Clear search")}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-gray-400 hover:text-gray-700"><X size={14} /></button>
-              )}
+                className="w-full h-10 pl-10 pr-4 text-sm bg-white border border-gray-200 rounded-xl shadow-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent" />
             </div>
-
-            <Popover.Root>
-              <Popover.Trigger asChild>
-                <button type="button"
-                  className={`group shrink-0 inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border shadow-sm text-sm font-medium whitespace-nowrap transition-colors data-[state=open]:ring-2 data-[state=open]:ring-green-600 data-[state=open]:border-transparent ${
-                    activeChips.length ? 'border-green-600 bg-green-50 text-green-800' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
-                  }`}>
-                  <SlidersHorizontal size={15} strokeWidth={1.75} />
-                  {tr("Filters")}{activeChips.length > 0 && <span className="tabular-nums">({activeChips.length})</span>}
-                  <ChevronDown size={14} strokeWidth={1.75} className="text-gray-500 transition-transform group-data-[state=open]:rotate-180" />
-                </button>
-              </Popover.Trigger>
-              <Popover.Portal>
-                <Popover.Content align="start" sideOffset={6} collisionPadding={8}
-                  className="z-50 w-[min(20rem,calc(100vw-16px))] rounded-xl border border-gray-200 bg-white p-4 shadow-lg focus:outline-none">
-                  <div className="flex items-center justify-between mb-3">
-                    <p className="text-sm font-semibold text-gray-900">{tr("Filter records")}</p>
-                    <Popover.Close aria-label={tr("Close filters")}
-                      className="p-1 rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-800"><X size={15} strokeWidth={1.75} /></Popover.Close>
-                  </div>
-                  <div className="space-y-3">
-                    <FilterField id="f-type" label={tr("Waste type")} value={typeF} onChange={setTypeF}
-                      options={[['all', tr("All types")], ...WASTE_TYPES.map((t) => [t, typeLabel(t)] as [string, string])]} />
-                    <FilterField id="f-cause" label={tr("Cause")} value={causeF} onChange={setCauseF}
-                      options={[['all', tr("All causes")], ['pest', tr("Pests or rodents")], ...LOSS_CAUSES.map((c) => [c.value, c.label] as [string, string]), ['not_recorded', tr("Not recorded")]]} />
-                    <FilterField id="f-handling" label={tr("Handling method")} value={handlingF} onChange={setHandlingF}
-                      options={[['all', tr("All methods")], ...HANDLING_METHODS.map((m) => [m.value, m.label] as [string, string]), ['not_recorded', tr("Not recorded")]]} />
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="text-xs font-medium text-gray-700">{tr("From")}
-                        <input type="date" value={fromF} onChange={(e) => setFromF(e.target.value)} className={`${inputCls()} mt-1 h-9 py-1`} />
-                      </label>
-                      <label className="text-xs font-medium text-gray-700">{tr("To")}
-                        <input type="date" value={toF} onChange={(e) => setToF(e.target.value)} className={`${inputCls()} mt-1 h-9 py-1`} />
-                      </label>
-                    </div>
-                  </div>
-                  <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between gap-2">
-                    <button type="button" onClick={clearAdvanced} disabled={!activeChips.length}
-                      className="text-sm font-medium text-gray-600 hover:text-gray-900 disabled:text-gray-300 disabled:cursor-not-allowed">
-                      {tr("Clear filters")}
-                    </button>
-                    <Popover.Close className={btnPrimary}>{tr("Done")}</Popover.Close>
-                  </div>
-                </Popover.Content>
-              </Popover.Portal>
-            </Popover.Root>
-
+            <FilterField label={tr("Waste type")} value={typeF} onChange={setTypeF} width="sm:w-40"
+              options={[['all', tr("All types")], ...WASTE_TYPES.map((t) => [t, typeLabel(t)] as [string, string])]} />
+            <FilterField label={tr("Cause")} value={causeF} onChange={setCauseF} width="sm:w-48"
+              options={[['all', tr("All causes")], ['pest', tr("Pests or rodents")], ...LOSS_CAUSES.map((c) => [c.value, c.label] as [string, string]), ['not_recorded', tr("Not recorded")]]} />
+            <DateRangeFilter from={fromF} to={toF} onChange={(f, t) => { setFromF(f); setToF(t) }} className="sm:w-52" />
             {pending.length > 0 && !loading && (
               <button onClick={() => analyse(pending.map((w) => w.id))} disabled={!!bulk}
                 title={tr("Ask PineTrack Agent for handling suggestions on records without one")}
-                className="sm:ml-auto inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-gray-200 bg-white shadow-sm text-sm font-medium text-gray-700 hover:bg-gray-50 whitespace-nowrap disabled:opacity-60">
+                className="sm:ml-auto inline-flex h-10 items-center justify-center gap-1.5 px-4 rounded-xl border border-green-800/70 bg-white text-sm font-semibold text-green-900 hover:bg-green-50 whitespace-nowrap disabled:opacity-60">
                 {bulk ? <RefreshCw size={14} className="animate-spin" /> : <Lightbulb size={15} strokeWidth={1.75} />}
                 {bulk ? tr("Analysing {0}/{1}…", bulk.done, bulk.total) : tr("Get suggestions ({0})", pending.length)}
               </button>
             )}
           </div>
-
-          {activeChips.length > 0 && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              {activeChips.map((c) => (
-                <span key={c.key} className="inline-flex items-center gap-1 rounded-md bg-green-50 pl-2 pr-1 py-0.5 text-xs text-green-900 ring-1 ring-inset ring-green-200">
-                  <span className="text-green-800/80">{c.label}:</span> <span className="font-medium">{c.value}</span>
-                  <button type="button" onClick={c.clear} aria-label={tr("Remove filter {0}", `${c.label}: ${c.value}`)}
-                    className="ml-0.5 p-0.5 rounded text-green-800 hover:bg-green-100"><X size={12} strokeWidth={2} /></button>
-                </span>
-              ))}
-              <button type="button" onClick={clearAdvanced} className="px-1 text-xs font-medium text-gray-600 hover:text-gray-900">{tr("Clear filters")}</button>
-            </div>
-          )}
+          <FilterPills label={tr("Filter by handling")} value={handlingF} onChange={setHandlingF} loading={loading}
+            pills={[
+              { value: 'all', label: tr("All"), count: baseFiltered.length },
+              { value: 'not_recorded', label: tr("Not recorded"), count: handlingCount('not_recorded'), dot: 'bg-orange-500' },
+              ...HANDLING_METHODS.map((m) => ({ value: m.value as string, label: m.label, count: handlingCount(m.value), dot: 'bg-green-600' }))
+                .filter((p) => p.count > 0 || handlingF === p.value),
+              ...(handlingCount('legacy_text') > 0 || handlingF === 'legacy_text'
+                ? [{ value: 'legacy_text', label: tr("Older note"), count: handlingCount('legacy_text'), dot: 'bg-gray-400' }] : []),
+            ]} />
         </div>
 
         {analysisError && (
@@ -569,10 +520,10 @@ export default function WastePage() {
         )}
 
         {/* Records */}
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm">
           {loading ? (
-            <div className="flex flex-col items-center justify-center h-48 text-gray-500 text-sm">
-              <div className="w-8 h-8 border-2 border-green-600 border-t-transparent rounded-full animate-spin mb-3" />
+            <div className="flex flex-col items-center justify-center h-48 text-gray-400">
+              <div className="w-8 h-8 border-2 border-green-500 border-t-transparent rounded-full animate-spin mb-3" />
               {tr("Loading waste records…")}
             </div>
           ) : loadError ? (
@@ -608,32 +559,43 @@ export default function WastePage() {
                 </li>
               ))}
             </ul>
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full min-w-[640px] text-sm">
+            {/* Visible overflow on wide screens so the row menus are not clipped */}
+            <div className="hidden md:block overflow-x-auto xl:overflow-visible">
+              <table className="w-full min-w-[900px] table-fixed text-sm">
                 <thead>
-                  <tr className="border-b border-green-100 bg-green-50/60">
-                    {[[tr("Waste Type / Batch"), ''], [tr("Quantity"), 'text-right'], [tr("Handling"), ''], [tr("Date"), ''], [tr("Actions"), 'text-right']].map(([h, cls]) => (
-                      <th key={h} scope="col" className={`text-left px-5 py-3.5 text-xs text-gray-700 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>{h}</th>
+                  <tr className="border-b border-gray-200 bg-green-50/60">
+                    {/* Fixed widths so every column gets an even share */}
+                    {[
+                      [tr("Waste type"), 'w-[17%] text-left rounded-tl-2xl'], [tr("Batch"), 'w-[14%] text-left'],
+                      [tr("Quantity"), 'w-[11%] text-left'], [tr("Handling"), 'w-[22%] text-left'],
+                      [tr("Date"), 'w-[14%] text-left'], [tr("Action"), 'w-[22%] text-right rounded-tr-2xl'],
+                    ].map(([h, cls]) => (
+                      <th key={h} scope="col" className={`px-5 py-3 text-[11px] text-gray-600 font-semibold uppercase tracking-wider whitespace-nowrap ${cls}`}>{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {filtered.map((w) => (
                     <tr key={w.id} onClick={() => setViewing(w)}
-                      className="border-b border-gray-100 last:border-0 cursor-pointer transition-colors hover:bg-green-50/30">
-                      <td className="px-5 py-3.5">
-                        <p className="font-semibold text-gray-900">{typeLabel(w.waste_type)}</p>
-                        <p className="mt-0.5 text-xs">{batchCell(w)}</p>
-                      </td>
-                      <td className="px-5 py-3.5 text-right font-semibold text-gray-900 whitespace-nowrap tabular-nums">{kgFmt(w.quantity_kg)}</td>
-                      <td className="px-5 py-3.5">{handlingCell(w)}</td>
-                      <td className="px-5 py-3.5 whitespace-nowrap text-gray-600 tabular-nums">{dateFmt(w.waste_date || w.created_at)}</td>
-                      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-1">
-                          <IconButton icon={Eye} label={tr("View waste record #{0}", w.id)} onClick={() => setViewing(w)} />
-                          <IconButton icon={Pencil} label={tr("Edit waste record #{0}", w.id)} onClick={() => openEdit(w)} />
-                          <span className="mx-0.5 h-4 w-px bg-gray-200" aria-hidden />
-                          <IconButton icon={Trash2} label={tr("Delete waste record #{0}", w.id)} danger onClick={() => setDeleting(w)} />
+                      className="border-b border-gray-100 last:border-0 cursor-pointer transition-colors hover:bg-gray-50/70">
+                      <td className="px-5 py-3 font-bold text-gray-900 truncate">{typeLabel(w.waste_type)}</td>
+                      <td className="px-5 py-3 whitespace-nowrap">{batchCell(w)}</td>
+                      <td className="px-5 py-3 font-semibold text-gray-900 whitespace-nowrap tabular-nums">{kgFmt(w.quantity_kg)}</td>
+                      <td className="px-5 py-3">{handlingCell(w)}</td>
+                      <td className="px-5 py-3 whitespace-nowrap text-gray-600 tabular-nums">{dateFmt(w.waste_date || w.created_at)}</td>
+                      <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-2">
+                          <button type="button" onClick={() => setViewing(w)}
+                            className="inline-flex min-h-[36px] min-w-[92px] items-center justify-center rounded-lg border border-green-800/70 bg-white px-3 text-xs font-semibold text-green-900 hover:bg-green-50">
+                            {tr("View")}
+                          </button>
+                          <Menu label={tr("More actions for waste record #{0}", w.id)}
+                            buttonClassName="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                            trigger={<MoreVertical size={16} />}
+                            items={[
+                              { label: tr("Edit"), icon: <Pencil size={15} />, onSelect: () => openEdit(w) },
+                              { label: tr("Delete"), icon: <Trash2 size={15} />, danger: true, onSelect: () => setDeleting(w) },
+                            ]} />
                         </div>
                       </td>
                     </tr>
@@ -644,8 +606,15 @@ export default function WastePage() {
             </>
           )}
         </div>
-        {!loading && !loadError && filtersActive && filtered.length > 0 && (
-          <p className="mt-3 text-xs text-gray-500">{tr("Showing")} {filtered.length} {tr("of")} {records.length} {tr("records")}</p>
+        {!loading && !loadError && records.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-gray-500">
+            <span>{tr("Showing {0} of {1} records.", filtered.length, records.length)}</span>
+            {filtersActive && (
+              <button type="button" className="font-medium text-green-800 underline underline-offset-2 hover:text-green-900" onClick={clearFilters}>
+                {tr("Clear filters")}
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -840,11 +809,11 @@ export default function WastePage() {
   )
 }
 
-function FilterField({ id, label, value, onChange, options }: {
-  id: string; label: string; value: string; onChange: (v: string) => void; options: [string, string][]
+function FilterField({ label, value, onChange, options, width }: {
+  label: string; value: string; onChange: (v: string) => void; options: [string, string][]; width: string
 }) {
   return (
-    <AppSelect id={id} label={label} size="sm" value={value} onChange={onChange} highlighted={value !== 'all'}
-      options={options.map(([v, l]) => ({ value: v, label: l }))} />
+    <AppSelect size="sm" aria-label={label} value={value} onChange={onChange} highlighted={value !== 'all'}
+      triggerClassName={width} options={options.map(([v, l]) => ({ value: v, label: l }))} />
   )
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { AlertTriangle, ChevronRight } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { AlertTriangle } from 'lucide-react'
 import { Dialog, btnSecondary } from '../ui/Dialog'
 import { apiClient, apiErrorMessage } from '../../services/api'
 import { authService } from '../../services/auth'
@@ -16,9 +16,8 @@ import { tr } from '../../i18n'
  * - View opens the related page and does not dismiss the alert.
  * - Dismiss hides it for this admin until its figures get worse or a new problem appears.
  * - Esc or the close button only closes the pop-up for this visit.
+ * - Every alert is listed; the dialog body scrolls when there are many.
  */
-
-const MAX_SHOWN = 3
 
 export default function AdminAlertsPopup() {
   const navigate = useNavigate()
@@ -59,18 +58,12 @@ export default function AdminAlertsPopup() {
     <Dialog open onClose={close} size="sm" title={tr("Needs attention")}
       subtitle={tr("High-priority post-harvest alerts")}
       footer={
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          {data.total > MAX_SHOWN ? (
-            <Link to="/admin/ai-insights" onClick={close}
-              className="inline-flex items-center gap-0.5 text-sm font-medium text-green-800 hover:underline">
-              {tr("See all {0} in PineTrack Agent", data.total)} <ChevronRight size={15} />
-            </Link>
-          ) : <span />}
+        <div className="flex w-full justify-end">
           <button type="button" onClick={close} className={`${btnSecondary} min-h-[44px]`}>{tr("Close")}</button>
         </div>
       }>
       <ul className="space-y-3">
-        {data.alerts.slice(0, MAX_SHOWN).map((a) => {
+        {data.alerts.map((a) => {
           const { title, reason, path } = describeAlert(a)
           return (
             <li key={a.key} className="rounded-xl border border-gray-200 bg-white p-3.5">

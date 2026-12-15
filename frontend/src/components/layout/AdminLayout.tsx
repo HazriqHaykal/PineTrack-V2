@@ -1,4 +1,5 @@
 import React from 'react'
+import PageBackground from './PageBackground'
 import AdminSidebar from './AdminSidebar'
 
 interface AdminLayoutProps {
@@ -16,7 +17,8 @@ interface AdminLayoutProps {
  */
 export default function AdminLayout({ children, title, subtitle, actions }: AdminLayoutProps) {
   return (
-    <div className="flex h-screen overflow-hidden bg-gray-50">
+    <div className="relative isolate flex h-screen overflow-hidden">
+      <PageBackground />
       <AdminSidebar />
       <main className="flex-1 overflow-auto min-w-0">
         <div className="p-4 sm:p-6 lg:p-8">
