@@ -1,9 +1,10 @@
 ﻿import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, Eye, Pencil, Plus, RefreshCw, Search, Trash2, Truck, X } from 'lucide-react'
+import { AlertTriangle, Eye, MoreVertical, Pencil, Plus, RefreshCw, Search, Trash2, Truck, X } from 'lucide-react'
 import AdminLayout from '../../components/layout/AdminLayout'
 import { useCreateFromQuery } from '../../hooks/useCreateFromQuery'
-import IconButton from '../../components/ui/IconButton'
+import Menu from '../../components/ui/Menu'
+import AppSelect from '../../components/ui/AppSelect'
 import { ConfirmDialog, Dialog, btnPrimary, btnSecondary } from '../../components/ui/Dialog'
 import {
   ARRANGEMENTS, ARRANGEMENT_META, ArrangementBadge, DELIVERY_STATUSES, PICKUP_STATUSES, StatusAction,
@@ -113,19 +114,6 @@ function AllocationPanel({ alloc, weight, locked, onUseMax }: {
   )
 }
 
-function StatusPill({ action, onClick }: { action: StatusAction; onClick: () => void }) {
-  const Icon = action.icon
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-600 ${action.pill}`}
-    >
-      <Icon size={14} strokeWidth={1.75} /> {action.label}
-    </button>
-  )
-}
-
 function Toast({ msg, type }: { msg: string; type: 'success' | 'error' }) {
   return (
     <div role="status" className={`fixed bottom-6 right-6 z-[60] px-4 py-3 rounded-xl shadow-lg text-sm font-medium ${
@@ -133,6 +121,12 @@ function Toast({ msg, type }: { msg: string; type: 'success' | 'error' }) {
     }`}>{msg}</div>
   )
 }
+
+/** Cells of the summary strip, as on the Harvest page */
+const STAT_CELL  = 'bg-white px-5 py-4 min-w-0'
+const STAT_LABEL = 'text-xs font-medium text-gray-500'
+const STAT_VALUE = 'mt-1 text-2xl sm:text-[28px] font-bold tracking-tight tabular-nums leading-tight'
+const STAT_SUB   = 'mt-0.5 text-xs text-gray-500 truncate'
 
 // ── Page ─────────────────────────────────────────────────────────────────────
 
@@ -366,10 +360,10 @@ export default function TransportPage() {
   const pickups = transports.filter(isPickup)
   const deliveries = transports.filter((t) => !isPickup(t))
   const kpis = [
-    { label: tr("Pickups scheduled"), value: pickups.filter((t) => t.status === 'pending' || t.status === 'ready').length, dot: TRANSPORT_STATUS_META.pending.dot },
-    { label: tr("Collected"), value: pickups.filter((t) => t.status === 'collected').length, dot: TRANSPORT_STATUS_META.collected.dot },
-    { label: tr("Deliveries open"), value: deliveries.filter((t) => t.status === 'pending' || t.status === 'in_transit').length, dot: TRANSPORT_STATUS_META.in_transit.dot },
-    { label: tr("Delivered"), value: deliveries.filter((t) => t.status === 'delivered').length, dot: TRANSPORT_STATUS_META.delivered.dot },
+    { label: tr("Pickups scheduled"), value: pickups.filter((t) => t.status === 'pending' || t.status === 'ready').length, dot: TRANSPORT_STATUS_META.pending.dot, sub: tr("Waiting for the buyer") },
+    { label: tr("Collected"), value: pickups.filter((t) => t.status === 'collected').length, dot: TRANSPORT_STATUS_META.collected.dot, sub: tr("Buyer pickups done") },
+    { label: tr("Deliveries open"), value: deliveries.filter((t) => t.status === 'pending' || t.status === 'in_transit').length, dot: TRANSPORT_STATUS_META.in_transit.dot, sub: tr("Scheduled or on the way") },
+    { label: tr("Delivered"), value: deliveries.filter((t) => t.status === 'delivered').length, dot: TRANSPORT_STATUS_META.delivered.dot, sub: tr("Farm deliveries done") },
   ]
 
   const startAction = (t: Transport, action: StatusAction) =>
@@ -379,32 +373,34 @@ export default function TransportPage() {
     <AdminLayout>
       <div>
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-6">
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900">{tr("Transport Management")}</h1>
             <p className="text-sm sm:text-base text-gray-500 mt-1">{tr("Manage buyer collections and farm deliveries.")}</p>
           </div>
           <button onClick={openCreate}
-            className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors self-start sm:self-auto">
-            <Plus size={16} strokeWidth={2} /> {tr("New Transport")}
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 rounded-xl text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-green-700 self-stretch sm:self-auto">
+            <Plus size={18} strokeWidth={2.2} /> {tr("New Transport")}
           </button>
         </div>
 
-        {/* KPIs */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        {/* Summary strip: one card, four figures */}
+        <div className="mb-6 grid grid-cols-2 lg:grid-cols-4 gap-px overflow-hidden rounded-2xl border border-gray-200 bg-gray-100 shadow-sm">
           {kpis.map((k) => (
-            <div key={k.label} className="bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-4">
-              <p className="flex items-center gap-1.5 text-xs text-gray-500 uppercase tracking-wide">
-                <span className={`h-2 w-2 rounded-full ${k.dot}`} aria-hidden />{k.label}
+            <div key={k.label} className={STAT_CELL}>
+              <p className={`${STAT_LABEL} flex items-center gap-1.5`}>
+                <span className={`h-1.5 w-1.5 rounded-full ${k.dot}`} aria-hidden />{k.label}
               </p>
-              <p className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900 mt-1 tabular-nums">{loading ? '—' : k.value}</p>
+              <p className={`${STAT_VALUE} text-gray-900`}>{loading ? '—' : k.value}</p>
+              <p className={STAT_SUB}>{k.sub}</p>
             </div>
           ))}
         </div>
 
         {/* Filters */}
-        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center gap-3 mb-5">
-          <div className="relative flex-1 lg:min-w-[18rem] lg:max-w-sm">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center gap-3 mb-4">
+          <div className="flex flex-col sm:flex-row gap-3">
+          <div className="relative sm:w-72">
             <Search size={17} strokeWidth={1.75} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
@@ -412,7 +408,7 @@ export default function TransportPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               aria-label={tr("Search transports")}
-              className="w-full h-10 pl-10 pr-8 text-sm bg-white border border-gray-200 rounded-xl shadow-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-600 focus:border-transparent"
+              className="w-full h-10 pl-10 pr-8 text-sm bg-white border border-gray-200 rounded-xl shadow-sm placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent"
             />
             {search && (
               <button onClick={() => setSearch('')} aria-label={tr("Clear search")}
@@ -421,50 +417,34 @@ export default function TransportPage() {
               </button>
             )}
           </div>
-          <div role="group" aria-label={tr("Filter by arrangement")} className="flex shrink-0 gap-1 rounded-lg border border-gray-200 bg-white p-1">
-            {(['all', ...ARRANGEMENTS] as TypeFilter[]).map((t) => {
-              const active = typeFilter === t
-              return (
-                <button key={t} onClick={() => chooseType(t)} aria-pressed={active}
-                  className={`px-2.5 h-7 text-xs font-medium rounded-md whitespace-nowrap transition-colors ${
-                    active ? 'bg-green-700 text-white' : 'text-gray-700 hover:bg-gray-100'
-                  }`}>
-                  {t === 'all' ? tr("All types") : ARRANGEMENT_META[t].label}
-                </button>
-              )
-            })}
+          <AppSelect size="sm" aria-label={tr("Filter by arrangement")} value={typeFilter} onChange={(v) => chooseType(v as TypeFilter)}
+            highlighted={typeFilter !== 'all'} triggerClassName="sm:w-40"
+            options={(['all', ...ARRANGEMENTS] as TypeFilter[]).map((t) => ({ value: t, label: t === 'all' ? tr("All types") : ARRANGEMENT_META[t].label }))} />
           </div>
-          <div role="group" aria-label={tr("Filter by status")} className="flex max-w-full gap-1 overflow-x-auto rounded-lg border border-gray-200 bg-white p-1">
+          <div role="group" aria-label={tr("Filter by status")} className="flex flex-wrap items-center gap-1.5">
             {(['all', ...statusChoices] as StatusFilter[]).map((s) => {
               const active = statusFilter === s
               return (
-                <button key={s} onClick={() => setStatusFilter(s)} aria-pressed={active}
-                  className={`flex items-center gap-1.5 px-2.5 h-7 text-xs font-medium rounded-md whitespace-nowrap transition-colors ${
-                    active ? 'bg-green-700 text-white' : 'text-gray-700 hover:bg-gray-100'
+                <button key={s} type="button" onClick={() => setStatusFilter(s)} aria-pressed={active}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
+                    active ? 'bg-green-800 text-white' : 'bg-green-50 text-green-900 hover:bg-green-100'
                   }`}>
                   {s === 'all' ? tr("All") : TRANSPORT_STATUS_META[s].label}
-                  <span className={`tabular-nums ${active ? 'text-green-100' : 'text-gray-500'}`}>
+                  <span className={`tabular-nums ${active ? 'text-white/80' : 'text-green-900/60'}`}>
                     {s === 'all' ? ofType.length : count(s)}
                   </span>
                 </button>
               )
             })}
           </div>
-          <div className="lg:ml-auto flex items-center gap-3">
-            {filtersActive && (
-              <button onClick={clearFilters} className="text-xs font-medium text-gray-600 hover:text-gray-900 whitespace-nowrap">
-                {tr("Clear filters")}
-              </button>
-            )}
-            <TransportStatusGuide />
-          </div>
+          <div className="lg:ml-auto"><TransportStatusGuide /></div>
         </div>
 
         {/* Table */}
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm">
           {loading ? (
-            <div className="flex flex-col items-center justify-center h-48 text-gray-500 text-sm">
-              <div className="w-8 h-8 border-2 border-green-600 border-t-transparent rounded-full animate-spin mb-3" />
+            <div className="flex flex-col items-center justify-center h-48 text-gray-400">
+              <div className="w-8 h-8 border-2 border-green-500 border-t-transparent rounded-full animate-spin mb-3" />
               {tr("Loading transports…")}
             </div>
           ) : loadError ? (
@@ -492,15 +472,19 @@ export default function TransportPage() {
               )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[880px] text-sm">
+            // Visible overflow on wide screens so the row menus are not clipped
+            <div className="overflow-x-auto xl:overflow-visible">
+              <table className="w-full min-w-[960px] table-fixed text-sm">
                 <thead>
-                  <tr className="border-b border-green-100 bg-green-50/60">
+                  <tr className="border-b border-gray-200 bg-green-50/60">
+                    {/* Fixed widths so every column gets an even share */}
                     {[
-                      [tr("Harvest Batch"), ''], [tr("Type"), ''], [tr("Buyer / Destination"), 'w-[26%]'], [tr("Scheduled"), ''],
-                      [tr("Quantity"), 'text-right'], [tr("Status"), ''], [tr("Actions"), 'text-right'],
+                      [tr("Batch"), 'w-[13%] text-left rounded-tl-2xl'], [tr("Type"), 'w-[11%] text-left'],
+                      [tr("Buyer / Destination"), 'w-[20%] text-left'], [tr("Scheduled"), 'w-[12%] text-left'],
+                      [tr("Quantity"), 'w-[11%] text-left'], [tr("Status"), 'w-[12%] text-left'],
+                      [tr("Action"), 'w-[21%] text-right rounded-tr-2xl'],
                     ].map(([h, cls]) => (
-                      <th key={h} className={`text-left px-5 py-3.5 text-xs text-gray-700 font-semibold uppercase tracking-wide whitespace-nowrap ${cls}`}>{h}</th>
+                      <th key={h} scope="col" className={`px-5 py-3 text-[11px] text-gray-600 font-semibold uppercase tracking-wider whitespace-nowrap ${cls}`}>{h}</th>
                     ))}
                   </tr>
                 </thead>
@@ -509,37 +493,43 @@ export default function TransportPage() {
                     const next = nextAction(t)
                     const lockedRow = isLockedDelivery(t)
                     return (
-                      <tr key={t.id} className="border-b border-gray-100 last:border-0 hover:bg-green-50/30 transition-colors">
-                        <td className="px-5 py-4 whitespace-nowrap">
+                      <tr key={t.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50/70 transition-colors">
+                        <td className="px-5 py-3 whitespace-nowrap">
                           {t.harvest_id && t.batch_number ? (
-                            <span className="font-bold text-gray-900 tabular-nums">{t.batch_number}</span>
+                            <button onClick={() => navigate(`/harvest/${t.harvest_id}`)}
+                              className="font-bold text-gray-900 hover:text-green-700 tabular-nums">{t.batch_number}</button>
                           ) : (
                             <span className="inline-flex px-2 py-0.5 rounded-md bg-gray-100 text-xs font-medium text-gray-600">{tr("Unlinked")}</span>
                           )}
                         </td>
-                        <td className="px-5 py-4"><ArrangementBadge type={t.arrangement_type} /></td>
-                        <td className="px-5 py-4">
-                          <button onClick={() => navigate(`/transport/${t.id}`)} title={counterparty(t)}
-                            className="block max-w-[240px] truncate text-left font-medium text-gray-900 hover:text-green-800">
-                            {counterparty(t)}
-                          </button>
-                        </td>
-                        <td className="px-5 py-4 text-gray-700 whitespace-nowrap tabular-nums">{t.scheduled_date}</td>
-                        <td className="px-5 py-4 text-right whitespace-nowrap tabular-nums"><QuantityCell t={t} /></td>
-                        <td className="px-5 py-4"><TransportStatusBadge status={t.status} /></td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center justify-end gap-1">
-                            {/* Fixed slot keeps the icon buttons aligned across rows */}
-                            <div className="w-[100px] flex justify-end mr-1">
-                              {next && <StatusPill action={next} onClick={() => startAction(t, next)} />}
-                            </div>
-                            <IconButton icon={Eye} label={tr("View transport #{0}", t.id)} onClick={() => navigate(`/transport/${t.id}`)} />
-                            <IconButton icon={Pencil} label={tr("Edit transport #{0}", t.id)} onClick={() => openEdit(t)} />
-                            <span className="mx-0.5 h-4 w-px bg-gray-200" aria-hidden />
-                            <IconButton icon={Trash2} label={tr("Delete transport #{0}", t.id)} danger
-                              onClick={() => setPending({ kind: 'delete', transport: t })}
-                              disabled={lockedRow}
-                              disabledReason={tr("Completed collections and deliveries stay in their batch's history and cannot be deleted")} />
+                        <td className="px-5 py-3"><ArrangementBadge type={t.arrangement_type} /></td>
+                        <td className="px-5 py-3 text-gray-700 truncate" title={counterparty(t)}>{counterparty(t)}</td>
+                        <td className="px-5 py-3 text-gray-600 whitespace-nowrap tabular-nums">{t.scheduled_date}</td>
+                        <td className="px-5 py-3 whitespace-nowrap tabular-nums"><QuantityCell t={t} /></td>
+                        <td className="px-5 py-3"><TransportStatusBadge status={t.status} plain /></td>
+                        <td className="px-4 py-2.5">
+                          <div className="flex items-center justify-end gap-2">
+                            {next ? (
+                              <button type="button" onClick={() => startAction(t, next)}
+                                className="inline-flex min-h-[36px] min-w-[92px] items-center justify-center whitespace-nowrap rounded-lg bg-green-800 px-3 text-xs font-semibold text-white hover:bg-green-900">
+                                {next.label}
+                              </button>
+                            ) : (
+                              <button type="button" onClick={() => navigate(`/transport/${t.id}`)}
+                                className="inline-flex min-h-[36px] min-w-[92px] items-center justify-center rounded-lg border border-green-800/70 bg-white px-3 text-xs font-semibold text-green-900 hover:bg-green-50">
+                                {tr("View")}
+                              </button>
+                            )}
+                            <Menu label={tr("More actions for transport #{0}", t.id)}
+                              buttonClassName="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                              trigger={<MoreVertical size={16} />}
+                              items={[
+                                ...(next ? [{ label: tr("View"), icon: <Eye size={15} />, onSelect: () => navigate(`/transport/${t.id}`) }] : []),
+                                { label: tr("Edit"), icon: <Pencil size={15} />, onSelect: () => openEdit(t) },
+                                { label: tr("Delete"), icon: <Trash2 size={15} />, danger: true, disabled: lockedRow,
+                                  hint: lockedRow ? tr("Completed collections and deliveries stay in their batch's history and cannot be deleted") : undefined,
+                                  onSelect: () => setPending({ kind: 'delete', transport: t }) },
+                              ]} />
                           </div>
                         </td>
                       </tr>
@@ -550,8 +540,15 @@ export default function TransportPage() {
             </div>
           )}
         </div>
-        {!loading && !loadError && filtersActive && filtered.length > 0 && (
-          <p className="mt-3 text-xs text-gray-500">{tr("Showing")} {filtered.length} {tr("of")} {transports.length} {tr("arrangements")}</p>
+        {!loading && !loadError && transports.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-gray-500">
+            <span>{tr("Showing {0} of {1} arrangements.", filtered.length, transports.length)}</span>
+            {filtersActive && (
+              <button type="button" className="font-medium text-green-800 underline underline-offset-2 hover:text-green-900" onClick={clearFilters}>
+                {tr("Clear filters")}
+              </button>
+            )}
+          </div>
         )}
       </div>
 

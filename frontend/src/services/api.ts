@@ -25,6 +25,8 @@ import {
   SystemUser,
   UserStats,
   AIStatus,
+  PlotAnalysisAnswer,
+  AgentDataScope,
   AIRecommendations,
   AdminAlertKey,
   AdminAlerts,
@@ -530,6 +532,18 @@ class APIClient {
     age_days: number
   }): Promise<AIWastePrediction> {
     const res = await this.client.post('/ai/predict/waste-classification', null, { params })
+    return res.data
+  }
+
+  /** Plot analysis question (admin only). Read-only on the server; Gemini can take a while */
+  async askPlotAnalysis(question: string, lang: 'en' | 'ms'): Promise<PlotAnalysisAnswer> {
+    const res = await this.client.post('/ai/analysis/ask', { question, lang }, { timeout: 60000 })
+    return res.data
+  }
+
+  /** What the PineTrack Agent answers from: batches linked to a plot, plot range, latest harvest (admin only) */
+  async getAnalysisScope(): Promise<AgentDataScope> {
+    const res = await this.client.get('/ai/analysis/scope')
     return res.data
   }
 

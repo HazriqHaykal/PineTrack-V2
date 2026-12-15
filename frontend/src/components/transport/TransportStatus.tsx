@@ -58,8 +58,17 @@ export function ArrangementBadge({ type }: { type?: ArrangementType | null }) {
 export const isLockedDelivery = (t: Pick<Transport, 'status' | 'harvest_id'>) =>
   (t.status === 'delivered' || t.status === 'collected') && t.harvest_id != null
 
-export function TransportStatusBadge({ status }: { status: string }) {
+/** plain: dot and text only, the same style as the Harvest list's status column */
+export function TransportStatusBadge({ status, plain }: { status: string; plain?: boolean }) {
   const m = statusMeta(status)
+  if (plain) {
+    return (
+      <span title={m.meaning} className="inline-flex items-center gap-2 whitespace-nowrap text-gray-700">
+        <span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} aria-hidden />
+        {m.label}
+      </span>
+    )
+  }
   return (
     <span
       title={m.meaning}

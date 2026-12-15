@@ -1063,3 +1063,78 @@ export interface CropHealthRefresh {
   processing_units: number
   plot: PlotHealth
 }
+
+// ── PineTrack Agent plot analysis (POST /ai/analysis/ask) ──
+
+export interface PlotAnalysisRow {
+  label: string
+  /** null when the plot or month has nothing to show */
+  value: number | null
+  sub: string
+  batches: number
+  empty?: 'no_data' | 'not_graded'
+}
+
+/** GET /ai/analysis/scope: the data the agent answers from (batches linked to a plot) */
+export interface AgentDataScope {
+  batches: number
+  plots: number
+  first_plot: string | null
+  last_plot: string | null
+  /** ISO date of the latest harvest */
+  latest_date: string | null
+}
+
+export type PlotAnalysisUnit = '' | 'kg' | '%' | 'batches'
+
+/** A server-computed figure (total, gap, trend change). Gemini may quote these, never invent them. */
+export interface PlotAnalysisFact {
+  label: string
+  value: number
+  unit: PlotAnalysisUnit
+}
+
+export interface PlotAnalysisTrend {
+  direction: 'rising' | 'falling' | 'flat' | 'not_enough'
+  first: number | null
+  last: number | null
+  first_label: string | null
+  last_label: string | null
+  change_pct: number | null
+}
+
+/** Compare, scorecard and advice answers: one row per plot, one column per measure */
+export interface PlotAnalysisTable {
+  columns: { key: string; label: string; unit: PlotAnalysisUnit | 'text' }[]
+  rows: { label: string; batches: number; cells: Record<string, number | string | null> }[]
+}
+
+export interface PlotAnalysisAnswer {
+  status: 'ok' | 'unsupported' | 'no_data'
+  mode?: 'measure' | 'compare' | 'scorecard' | 'advice'
+  measure?: string | null
+  grade?: string | null
+  title: string
+  unit: PlotAnalysisUnit
+  group_by: 'plot' | 'month' | 'reason'
+  rows: PlotAnalysisRow[]
+  text: string
+  recommendation: string
+  source: { batches: number; from: string | null; to: string | null }
+  notes: string[]
+  /** unsupported only: what the agent can answer */
+  supported?: string[]
+  /** unsupported only: up to 3 questions from the server's list that it can answer */
+  suggestions?: string[]
+  single_grade_view?: boolean
+  facts?: PlotAnalysisFact[]
+  trend?: PlotAnalysisTrend | null
+  table?: PlotAnalysisTable | null
+  /** compare only: caption of the waste-rate chart drawn from `rows` */
+  chart_title?: string
+  /** advice only: set by the server when the records do not show the cause */
+  cause_note?: string
+  /** advice only: a general tip, shown labelled as not from the farm's data */
+  general_suggestion?: string
+  engine?: 'gemini' | 'rules'
+}

@@ -2,7 +2,7 @@
 AI Recommendation Engine API Routes
 """
 
-from typing import List
+from typing import List, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -15,6 +15,7 @@ from app.services.ai_service import AIService
 from app.services.admin_alerts_service import AdminAlertsService
 from app.services.gemini_service import GeminiService
 from app.services.waste_analysis_service import MAX_PER_REQUEST, WasteAnalysisService
+from app.services.plot_analysis_service import MAX_QUESTION, PlotAnalysisService, data_scope
 
 router = APIRouter()
 
@@ -189,6 +190,43 @@ def analyse_waste(
         )
     records.sort(key=lambda w: ids.index(w.id))
     return {"items": WasteAnalysisService.analyse(db, records, current_user.get("user_id"))}
+
+
+# ── Plot analysis (PineTrack Agent page) ─────────────────────────────────────
+
+class AnalysisAskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=MAX_QUESTION)
+    lang: Literal["en", "ms"] = "en"
+
+
+@router.post("/analysis/ask")
+def ask_plot_analysis(
+    body: AnalysisAskRequest,
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """
+    Answer a question about the plots from harvest, grading and waste records (admin only).
+    Read-only: writes nothing, not even an AI log. Gemini only reads the question and words
+    the answer; every number comes from the server's own queries.
+    """
+    try:
+        return PlotAnalysisService.ask(db, body.question, body.lang)
+    finally:
+        # Belt and braces: nothing this request touched is ever saved
+        db.rollback()
+
+
+@router.get("/analysis/scope")
+def get_analysis_scope(
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    """
+    The data the PineTrack Agent answers from (admin only, read-only): how many batches are
+    linked to a plot, the first and last plot, and the latest harvest date.
+    """
+    return data_scope(db)
 
 
 # all = both modules, post_harvest = harvest/transport/schedule/waste, sulur = Sulur Inventory.

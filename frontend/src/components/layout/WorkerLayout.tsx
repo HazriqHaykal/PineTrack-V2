@@ -1,5 +1,6 @@
 import React from 'react'
 import WorkerNav from './WorkerNav'
+import PageBackground from './PageBackground'
 
 interface WorkerLayoutProps {
   children: React.ReactNode
@@ -13,7 +14,8 @@ export const BOTTOM_NAV_CLEARANCE = 'pb-[calc(5.5rem+env(safe-area-inset-bottom)
 
 export default function WorkerLayout({ children }: WorkerLayoutProps) {
   return (
-    <div className="group/worker min-h-screen bg-gray-50 xl:flex">
+    <div className="group/worker relative isolate min-h-screen xl:flex">
+      <PageBackground />
       <WorkerNav />
       {/* overflow-x-clip, not hidden: hidden makes <main> a scroll container, which clips the green
           band's 1 px tuck under the top bar and stops sticky bars inside the page from sticking */}

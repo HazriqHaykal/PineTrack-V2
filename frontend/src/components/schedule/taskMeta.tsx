@@ -60,8 +60,16 @@ const PRIORITY_META: Record<string, { label: string; cls: string }> = {
   low:    { label: tr("Low"),    cls: 'text-gray-500 bg-white ring-gray-200' },
 }
 
-export function TaskStatusBadge({ status }: { status: string }) {
+/** plain: dot and text only, the same style as the Harvest list's status column */
+export function TaskStatusBadge({ status, plain }: { status: string; plain?: boolean }) {
   const m = statusMeta(status)
+  if (plain) {
+    return (
+      <span className="inline-flex items-center gap-2 whitespace-nowrap text-gray-700">
+        <span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} aria-hidden />{m.label}
+      </span>
+    )
+  }
   return (
     <span className={`inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-medium ring-1 ring-inset ${m.badge}`}>
       <span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} aria-hidden />{m.label}
