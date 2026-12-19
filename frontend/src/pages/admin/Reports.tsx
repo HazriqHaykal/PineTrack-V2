@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { FileText, Download, Calendar, Sprout, Truck, Recycle, BarChart3, CheckCircle2, Clock, AlertTriangle } from 'lucide-react'
 import AdminLayout, { AdminPageHeader } from '../../components/layout/AdminLayout'
-import { ModuleHeading, ModuleScopeSelect, useModuleScope } from '../../components/ui/ModuleScope'
+import { useSearchParams } from 'react-router-dom'
+import { CARD, SegmentedSwitch } from '../../components/analytics/AnalyticsParts'
 import { apiClient, apiErrorMessage, saveBlob } from '../../services/api'
 import { SulurReportsSection } from '../../components/sulur/SulurModuleBridge'
 
@@ -20,12 +21,15 @@ interface GeneratedReport {
   blob: Blob
 }
 
+/** Green only, the same as Analytics */
+const SELECTED = 'text-green-800 bg-green-50 border-green-700'
+
 const REPORT_TYPES: { value: ReportType; label: string; icon: React.ReactNode; desc: string; color: string }[] = [
-  { value: 'harvest',   label: tr("Harvest Report"),    icon: <Sprout   size={18} />, desc: tr("Batch list, grades, yields and losses"), color: 'text-green-600 bg-green-50 border-green-200'  },
-  { value: 'transport', label: tr("Transport Report"),  icon: <Truck    size={18} />, desc: tr("Delivery log and delivery rate"),        color: 'text-blue-600 bg-blue-50 border-blue-200'    },
-  { value: 'waste',     label: tr("Waste Report"),      icon: <Recycle  size={18} />, desc: tr("Waste log by type and disposal"),        color: 'text-orange-600 bg-orange-50 border-orange-200'},
-  { value: 'analytics', label: tr("Analytics Report"),  icon: <BarChart3 size={18} />, desc: tr("Summary figures for all modules"),      color: 'text-purple-600 bg-purple-50 border-purple-200'},
-  { value: 'full',      label: tr("Full Operations"),   icon: <FileText  size={18} />, desc: tr("Summaries plus every record"),          color: 'text-slate-600 bg-slate-50 border-slate-200'  },
+  { value: 'harvest',   label: tr("Harvest Report"),    icon: <Sprout   size={18} />, desc: tr("Batch list, grades, yields and losses"), color: SELECTED },
+  { value: 'transport', label: tr("Transport Report"),  icon: <Truck    size={18} />, desc: tr("Delivery log and delivery rate"),        color: SELECTED },
+  { value: 'waste',     label: tr("Waste Report"),      icon: <Recycle  size={18} />, desc: tr("Waste log by type and disposal"),        color: SELECTED },
+  { value: 'analytics', label: tr("Analytics Report"),  icon: <BarChart3 size={18} />, desc: tr("Summary figures for all modules"),      color: SELECTED },
+  { value: 'full',      label: tr("Full Operations"),   icon: <FileText  size={18} />, desc: tr("Summaries plus every record"),          color: SELECTED },
 ]
 
 const PERIOD_OPTIONS = [
@@ -37,17 +41,26 @@ const PERIOD_OPTIONS = [
 ]
 
 const TYPE_ICON: Record<ReportType, React.ReactNode> = {
-  harvest:   <Sprout   size={14} className="text-green-600"  />,
-  transport: <Truck    size={14} className="text-blue-600"   />,
-  waste:     <Recycle  size={14} className="text-orange-600" />,
-  analytics: <BarChart3 size={14} className="text-purple-600"/>,
-  full:      <FileText  size={14} className="text-slate-600" />,
+  harvest:   <Sprout   size={14} className="text-green-800" />,
+  transport: <Truck    size={14} className="text-green-800" />,
+  waste:     <Recycle  size={14} className="text-green-800" />,
+  analytics: <BarChart3 size={14} className="text-green-800" />,
+  full:      <FileText  size={14} className="text-green-800" />,
 }
 
+type ModuleKey = 'post_harvest' | 'sulur'
+
 export default function Reports() {
-  const [scope, setScope] = useModuleScope()
-  const showPost  = scope !== 'sulur'
-  const showSulur = scope !== 'post_harvest'
+  // Same module switch as Analytics: kept in the URL (?module=), old ?scope= links still work
+  const [params, setParams] = useSearchParams()
+  const rawModule = params.get('module') ?? (params.get('scope') === 'sulur' ? 'sulur' : null)
+  const module: ModuleKey = rawModule === 'sulur' ? 'sulur' : 'post_harvest'
+  const setModule = (m: ModuleKey) => {
+    const next = new URLSearchParams(params)
+    next.delete('scope')
+    next.set('module', m)
+    setParams(next)
+  }
   const [selectedType, setSelectedType] = useState<ReportType>('harvest')
   const [selectedPeriod, setSelectedPeriod] = useState(PERIOD_OPTIONS[1])
   const [reports, setReports] = useState<GeneratedReport[]>([])
@@ -82,25 +95,27 @@ export default function Reports() {
 
   return (
     <AdminLayout>
-      {/* Same header and module switcher as Analytics */}
+      {/* Same header and module switch as Analytics */}
+      <div className="mx-auto max-w-[1400px]">
       <AdminPageHeader
         title={tr("Reports")}
-        subtitle={scope === 'all' ? tr("Generate and download operational reports")
-          : scope === 'sulur' ? tr("Sulur stock, certification and traceability reports")
+        subtitle={module === 'sulur' ? tr("Sulur stock, certification and traceability reports")
           : tr("Harvest, transport and waste PDF reports from live data")}
       />
-      <div className="mb-6">
-        <ModuleScopeSelect value={scope} onChange={setScope} />
+      <div className="mb-6 border-b border-[#dfe9e2] pb-3">
+        <SegmentedSwitch label={tr("Module")} value={module} onChange={setModule} options={[
+          { value: 'post_harvest', label: tr("Post-Harvest") },
+          { value: 'sulur', label: tr("Sulur Inventory") },
+        ]} />
       </div>
 
-      {showPost && (
+      {module === 'post_harvest' && (
       <section aria-label={tr("Post-Harvest Management reports")} className="mb-10">
-      <ModuleHeading module="post_harvest" />
 
       {/* Generate panel */}
-      <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 mb-6">
+      <div className={`${CARD} p-5 mb-6`}>
         <div className="flex items-center gap-2 mb-4">
-          <FileText size={16} className="text-slate-600" />
+          <FileText size={16} className="text-green-800" />
           <h3 className="text-sm font-bold text-gray-900">{tr("Generate New Report")}</h3>
         </div>
 
@@ -113,7 +128,7 @@ export default function Reports() {
                 <button
                   key={rt.value}
                   onClick={() => setSelectedType(rt.value)}
-                  className={`flex items-center gap-3 p-3 rounded-xl border-2 text-left transition-all ${
+                  className={`flex min-h-[44px] items-center gap-3 p-3 rounded-xl border-2 text-left transition-all ${
                     selectedType === rt.value ? rt.color : 'border-gray-100 hover:border-gray-200 bg-white'
                   }`}
                 >
@@ -127,7 +142,7 @@ export default function Reports() {
                     <p className="text-[11px] text-gray-500">{rt.desc}</p>
                   </div>
                   {selectedType === rt.value && (
-                    <CheckCircle2 size={16} className="text-green-600 ml-auto shrink-0" />
+                    <CheckCircle2 size={16} className="text-green-800 ml-auto shrink-0" />
                   )}
                 </button>
               ))}
@@ -142,9 +157,9 @@ export default function Reports() {
                 <button
                   key={p.days}
                   onClick={() => setSelectedPeriod(p)}
-                  className={`w-full text-left px-4 py-2.5 rounded-xl border text-sm transition-all ${
+                  className={`w-full min-h-[44px] text-left px-4 py-2.5 rounded-xl border text-sm transition-all ${
                     selectedPeriod.days === p.days
-                      ? 'border-green-500 bg-green-50 text-green-700 font-semibold'
+                      ? 'border-green-700 bg-green-50 text-green-800 font-semibold'
                       : 'border-gray-200 text-gray-600 hover:border-gray-300'
                   }`}
                 >
@@ -167,7 +182,7 @@ export default function Reports() {
         <button
           onClick={handleGenerate}
           disabled={generating}
-          className="inline-flex items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors disabled:opacity-60"
+          className="inline-flex min-h-[44px] items-center justify-center gap-2 bg-green-800 hover:bg-green-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm transition-colors disabled:opacity-60"
         >
           {generating ? (
             <><Clock size={15} className="animate-spin" /> {tr("Generating PDF...")}</>
@@ -178,7 +193,7 @@ export default function Reports() {
       </div>
 
       {/* Reports generated in this session */}
-      <div className="bg-white rounded-2xl border border-gray-100 shadow-sm">
+      <div className={CARD}>
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
           <h3 className="text-sm font-bold text-gray-900">{tr("Generated This Session")}</h3>
           <span className="text-xs text-gray-500">{reports.length} {tr("report")}{reports.length === 1 ? '' : 's'}</span>
@@ -222,7 +237,7 @@ export default function Reports() {
                     <td className="px-5 py-3.5 text-right">
                       <button
                         onClick={() => saveBlob(report.blob, report.filename)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-green-700 hover:bg-green-800 text-white rounded-lg text-xs font-medium transition-colors"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 px-4 bg-green-800 hover:bg-green-900 text-white rounded-lg text-xs font-medium transition-colors"
                       >
                         <Download size={12} /> {tr("PDF")}
                       </button>
@@ -237,12 +252,12 @@ export default function Reports() {
       </section>
       )}
 
-      {showSulur && (
+      {module === 'sulur' && (
         <section aria-label={tr("Sulur Inventory reports")} className="mb-10">
-          <ModuleHeading module="sulur" />
           <SulurReportsSection />
         </section>
       )}
+      </div>
     </AdminLayout>
   )
 }

@@ -1,105 +1,132 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
-  AreaChart, Area, BarChart, Bar, ComposedChart, PieChart, Pie, Cell,
-  Line, XAxis, YAxis, CartesianGrid, Tooltip,
-  Legend, ResponsiveContainer
+  BarChart, Bar, Cell, LabelList, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts'
-import { Download, AlertTriangle } from 'lucide-react'
+import { AlertTriangle, Layers } from 'lucide-react'
 import AdminLayout, { AdminPageHeader } from '../../components/layout/AdminLayout'
 import { apiClient, apiErrorMessage, saveBlob } from '../../services/api'
-import { GRADES, GRADE_HEX } from '../../components/batch/GradeBadge'
-import { AnalyticsOverview, PeriodKpis, SulurAnalytics } from '../../types'
-import { MODULE_META, ModuleHeading, ModuleKey, ModuleScopeSelect, useModuleScope } from '../../components/ui/ModuleScope'
-import SulurAnalyticsPanel from '../../components/sulur/SulurAnalyticsPanel'
-import WasteInsightsPanel from '../../components/waste/WasteInsightsPanel'
-
-
+import { GRADES } from '../../components/batch/GradeBadge'
+import { causeLabel } from '../../components/waste/wasteMeta'
+import { AnalyticsOverview, PeriodKpis, Plot, SulurAnalytics, WasteStats } from '../../types'
+import {
+  CARD, Card, Empty, ExportMenu, GREEN, HBarList, KpiTile, SectionTabs, SegmentedSwitch, StatRows, TOOLTIP_STYLE,
+} from '../../components/analytics/AnalyticsParts'
 import { tr, trEnum } from '../../i18n'
-interface KpiRow { metric: string; value: string; change: string; positive: boolean }
 
-const CHART_COLORS = {
-  primary:   '#22c55e',
-  secondary: '#3b82f6',
-  tertiary:  '#f59e0b',
-  danger:    '#ef4444',
+/*
+ * Analytics: one module and one section at a time. Every number comes from the
+ * endpoints the page already used (plus GET /plots for per-plot totals); nothing
+ * is redefined here. Each card says which period it covers.
+ */
+
+type ModuleKey = 'post_harvest' | 'sulur'
+type Months = 3 | 6 | 12
+
+const SECTIONS: Record<ModuleKey, { value: string; label: string }[]> = {
+  post_harvest: [
+    { value: 'harvest', label: tr("Harvest") },
+    { value: 'quality', label: tr("Quality") },
+    { value: 'waste', label: tr("Waste") },
+    { value: 'transport', label: tr("Transport") },
+  ],
+  sulur: [
+    { value: 'stock', label: tr("Stock") },
+    { value: 'movements', label: tr("Movements") },
+  ],
 }
 
-function SectionHeader({ title, sub }: { title: string; sub?: string }) {
-  return (
-    <div className="mb-4">
-      <h3 className="font-semibold text-gray-900">{title}</h3>
-      {sub && <p className="text-xs text-gray-400 mt-0.5">{sub}</p>}
-    </div>
-  )
-}
+const PERIODS: { months: Months; label: string }[] = [
+  { months: 3, label: tr("Last 3 months") },
+  { months: 6, label: tr("Last 6 months") },
+  { months: 12, label: tr("Last 12 months") },
+]
 
-function SummaryCard({ module, unit, rows }: {
-  module: ModuleKey; unit: string; rows: { label: string; value: string }[]
-}) {
-  const { icon: Icon, label, tile } = MODULE_META[module]
-  return (
-    <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
-      <div className="flex items-center gap-2">
-        <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${tile}`}>
-          <Icon size={15} strokeWidth={1.75} />
-        </span>
-        <h3 className="text-sm font-semibold text-gray-900">{label}</h3>
-      </div>
-      <p className="text-xs text-gray-400 mt-0.5">{unit}</p>
-      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
-        {rows.map((r) => (
-          <div key={r.label}>
-            <dt className="text-[10px] text-gray-400 uppercase tracking-wide leading-tight">{r.label}</dt>
-            <dd className="text-base font-bold text-gray-900 tabular-nums mt-0.5">{r.value}</dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  )
-}
+const PDFS = [
+  { type: 'harvest', label: tr("Harvest report") },
+  { type: 'transport', label: tr("Transport report") },
+  { type: 'waste', label: tr("Waste report") },
+]
 
-const RADIAN = Math.PI / 180
-const renderLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent }: any) => {
-  const radius = innerRadius + (outerRadius - innerRadius) * 0.5
-  const x = cx + radius * Math.cos(-midAngle * RADIAN)
-  const y = cy + radius * Math.sin(-midAngle * RADIAN)
-  return (
-    <text x={x} y={y} fill="white" textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={600}>
-      {`${(percent * 100).toFixed(0)}%`}
-    </text>
-  )
+const AXIS = { fontSize: 11, fill: '#6b7280' }
+/** Legend text stays dark grey; only the dot carries the series colour */
+const legendText = (v: string) => <span style={{ color: '#374151' }}>{v}</span>
+const num = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 2 })
+const kg = (v: number) => tr("{0} kg", num(v))
+const pcs = (v: number) => tr("{0} pcs", v.toLocaleString())
+const batchCount = (n: number) => (n === 1 ? tr("1 batch") : tr("{0} batches", n))
+const pretty = (s: string) => trEnum(s).replace(/^\w/, (c) => c.toUpperCase())
+const sum = <T,>(rows: T[], f: (r: T) => number) => Math.round(rows.reduce((s, r) => s + (f(r) || 0), 0) * 100) / 100
+
+/** The same change rule the old KPI table used: rounded to 0.1, coloured by which way is better */
+function change(cur: number | null, prev: number | null, unit: string, higherIsBetter: boolean) {
+  if (cur === null || prev === null) return null
+  const diff = Math.round((cur - prev) * 10) / 10
+  if (diff === 0) return { text: tr("No change"), good: true }
+  return { text: `${diff > 0 ? '+' : ''}${diff}${unit}`, good: (diff > 0) === higherIsBetter }
 }
 
 export default function AnalyticsPage() {
-  const [scope, setScope]         = useModuleScope()
-  const showPost  = scope !== 'sulur'
-  const showSulur = scope !== 'post_harvest'
-  const [aiMetrics, setAiMetrics] = useState<any>(null)
-  const [overview, setOverview]   = useState<AnalyticsOverview | null>(null)
-  const [sulur, setSulur]         = useState<SulurAnalytics | null>(null)
+  // ── Module and section, kept in the URL; old ?scope= links still open the right module
+  const [params, setParams] = useSearchParams()
+  const rawModule = params.get('module') ?? (params.get('scope') === 'sulur' ? 'sulur' : null)
+  const module: ModuleKey = rawModule === 'sulur' ? 'sulur' : 'post_harvest'
+  const sections = SECTIONS[module]
+  const section = sections.some((s) => s.value === params.get('section')) ? params.get('section')! : sections[0].value
+
+  const setModule = (m: ModuleKey) => {
+    const next = new URLSearchParams(params)
+    next.delete('scope')
+    next.set('module', m)
+    next.delete('section')
+    setParams(next)
+  }
+  const setSection = (s: string) => {
+    const next = new URLSearchParams(params)
+    next.delete('scope')
+    next.set('module', module)
+    next.set('section', s)
+    setParams(next)
+  }
+
+  const [months, setMonths] = useState<Months>(6)
+  const [overview, setOverview] = useState<{ months: Months; data: AnalyticsOverview } | null>(null)
+  const [sulur, setSulur] = useState<{ months: Months; data: SulurAnalytics } | null>(null)
+  const [wasteStats, setWasteStats] = useState<WasteStats | null>(null)
+  const [plots, setPlots] = useState<Plot[] | null>(null)
+  const [error, setError] = useState('')
   const [sulurError, setSulurError] = useState('')
-  const [error, setError]         = useState('')
+  const [sideError, setSideError] = useState({ waste: false, plots: false })
+
+  // Each module's data is loaded when it is shown, and again when the period changes
+  useEffect(() => {
+    if (module !== 'post_harvest' || overview?.months === months) return
+    let live = true
+    apiClient.getAnalyticsOverview(months)
+      .then((data) => { if (live) { setOverview({ months, data }); setError('') } })
+      .catch((err) => live && setError(apiErrorMessage(err, tr("Failed to load analytics."))))
+    return () => { live = false }
+  }, [module, months, overview?.months])
 
   useEffect(() => {
-    apiClient.getAIMetrics()
-      .then(setAiMetrics)
-      .catch(() => null)
-  }, [])
+    if (module !== 'sulur' || sulur?.months === months) return
+    let live = true
+    apiClient.getSulurAnalytics(months)
+      .then((data) => { if (live) { setSulur({ months, data }); setSulurError('') } })
+      .catch((err) => live && setSulurError(apiErrorMessage(err, tr("Failed to load Sulur analytics."))))
+    return () => { live = false }
+  }, [module, months, sulur?.months])
 
-  // Each module's data is loaded the first time a scope needs it
   useEffect(() => {
-    if (showPost && !overview) {
-      apiClient.getAnalyticsOverview(6)
-        .then(setOverview)
-        .catch((err) => setError(apiErrorMessage(err, tr("Failed to load analytics."))))
+    if (module === 'post_harvest' && section === 'waste' && !wasteStats && !sideError.waste) {
+      apiClient.getWasteStats().then(setWasteStats).catch(() => setSideError((e) => ({ ...e, waste: true })))
     }
-    if (showSulur && !sulur) {
-      apiClient.getSulurAnalytics(6)
-        .then(setSulur)
-        .catch((err) => setSulurError(apiErrorMessage(err, tr("Failed to load Sulur analytics."))))
+    if (module === 'post_harvest' && section === 'harvest' && !plots && !sideError.plots) {
+      apiClient.listPlots(true).then(setPlots).catch(() => setSideError((e) => ({ ...e, plots: true })))
     }
-  }, [showPost, showSulur, overview, sulur])
+  }, [module, section, wasteStats, plots, sideError])
 
+  // PDFs are unchanged: the same three reports, last 30 days
   const handleExport = async (type: string) => {
     try {
       const blob = await apiClient.downloadReport(type)
@@ -110,343 +137,399 @@ export default function AnalyticsPage() {
     }
   }
 
-  // Last 30 days compared with the 30 days before
-  const kpiRow = (
-    metric: string,
-    key: keyof PeriodKpis,
-    format: (v: number) => string,
-    higherIsBetter: boolean,
-    unit: string
-  ): KpiRow => {
-    const current  = overview?.kpis.current[key] ?? null
-    const previous = overview?.kpis.previous[key] ?? null
-    // Marketable yield is null for a period with no grade-based batches
-    if (current === null) return { metric, value: '—', change: tr("No graded batches"), positive: true }
-    if (previous === null) return { metric, value: format(current), change: tr("No earlier data"), positive: true }
-    const diff = Math.round((current - previous) * 10) / 10
-    return {
-      metric,
-      value: format(current),
-      change: diff === 0 ? tr("No change") : `${diff > 0 ? '+' : ''}${diff}${unit}`,
-      positive: diff === 0 || (diff > 0) === higherIsBetter,
-    }
-  }
-
-  const KPI_ROWS: KpiRow[] = [
-    kpiRow(tr("Total Harvest Volume"),   'harvest_volume_kg',       v => `${v.toLocaleString()} kg`, true,  ' kg'),
-    kpiRow(tr("Average Batch Size"),     'avg_batch_kg',            v => `${v} kg`,                  true,  ' kg'),
-    kpiRow(tr("Marketable Yield (graded)"), 'marketable_yield_percent', v => `${v}%`,                 true,  ' pts'),
-    kpiRow(tr("Waste Rate"),             'waste_rate_percent',      v => `${v}%`,                    false, ' pts'),
-    kpiRow(tr("Transport On-Time Rate"), 'on_time_rate_percent',    v => `${v}%`,                    true,  ' pts'),
-    kpiRow(tr("Avg Delivery Delay"),     'avg_delivery_delay_days', v => `${v} days`,                false, ' days'),
-  ]
-
-  const HARVEST_TREND   = overview?.harvest_trend ?? []
-  const TRANSPORT_TREND = overview?.transport_trend ?? []
-  // Grade distribution in kg from batches with recorded grade quantities
-  const grading = overview?.grading
-  const QUALITY_DATA = grading
-    ? GRADES.filter(g => grading.grade_kg[g] > 0).map(g => ({
-        name: tr("Grade {0}", g),
-        value: grading.grade_kg[g],
-        fill: GRADE_HEX[g],
-      }))
-    : []
-  const excludedBatches = (grading?.legacy_batches ?? 0) + (grading?.ungraded_batches ?? 0)
-  const YIELD_TREND = overview?.yield_trend ?? []
-  const WASTE_BY_TYPE = (overview?.waste_by_type ?? []).map(w => ({
-    type: trEnum(w.type).replace(/^\w/, c => c.toUpperCase()),
-    kg: w.kg,
-  }))
+  const ov = overview?.data ?? null
+  // The period the loaded charts cover (may lag the selector for a moment while loading)
+  const ovMonths = overview?.months ?? months
+  const su = sulur?.data ?? null
+  const suMonths = sulur?.months ?? months
 
   return (
     <AdminLayout>
-      <div>
-        {/* Same header and module switcher as Reports */}
+      <div className="mx-auto max-w-[1400px]">
         <AdminPageHeader
           title={tr("Analytics")}
-          subtitle={scope === 'all' ? tr("Performance insights across both operational modules")
-            : scope === 'sulur' ? tr("Sulur Inventory stock, grading and movements")
-            : tr("Harvest, grading, yield, transport, scheduling and waste performance")}
+          subtitle={tr("Performance insights for each module")}
+          actions={
+            <>
+              <label className="sr-only" htmlFor="analytics-period">{tr("Period")}</label>
+              <select id="analytics-period" value={months} onChange={(e) => setMonths(Number(e.target.value) as Months)}
+                className="min-h-[44px] rounded-xl border border-[#dfe9e2] bg-white pl-3 pr-8 text-sm font-semibold text-gray-800 shadow-[0_1px_3px_rgba(20,83,45,.07)] focus:outline-none focus-visible:ring-2 focus-visible:ring-green-700">
+                {PERIODS.map((p) => <option key={p.months} value={p.months}>{p.label}</option>)}
+              </select>
+              {module === 'post_harvest' && <ExportMenu items={PDFS} onExport={handleExport} />}
+            </>
+          }
         />
-        <div className="mb-6">
-          <ModuleScopeSelect value={scope} onChange={setScope} />
-        </div>
 
-        {error && (
-          <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 mb-6 text-sm">
-            <AlertTriangle size={15} className="shrink-0" /> {error}
-          </div>
-        )}
-
-        {scope === 'all' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-8">
-            <SummaryCard module="post_harvest" unit={`Last ${overview?.kpis.period_days ?? 30} days · weights in kg`} rows={[
-              { label: tr("Harvest volume"), value: overview ? tr("{0} kg", overview.kpis.current.harvest_volume_kg.toLocaleString()) : '—' },
-              { label: tr("Marketable yield"), value: overview?.kpis.current.marketable_yield_percent != null ? `${overview.kpis.current.marketable_yield_percent}%` : '—' },
-              { label: tr("Waste rate"), value: overview ? `${overview.kpis.current.waste_rate_percent}%` : '—' },
-              { label: tr("On-time deliveries"), value: overview ? `${overview.kpis.current.on_time_rate_percent}%` : '—' },
+        <div className="mb-5 flex flex-col gap-3 md:flex-row md:items-end md:justify-between border-b border-[#dfe9e2]">
+          <div className="pb-3">
+            <SegmentedSwitch label={tr("Module")} value={module} onChange={setModule} options={[
+              { value: 'post_harvest', label: tr("Post-Harvest") },
+              { value: 'sulur', label: tr("Sulur Inventory") },
             ]} />
-            <SummaryCard module="sulur" unit={`Current stock and last ${sulur?.kpis.period_days ?? 30} days · counts in sulur pieces`} rows={
-              sulur && sulur.has_data ? [
-                { label: tr("Available sulur"), value: sulur.totals.available.toLocaleString() },
-                { label: tr("Planted, period"), value: sulur.kpis.current.planted.toLocaleString() },
-                { label: tr("Certified batches"), value: `${sulur.certified_batches} / ${sulur.batches}` },
-                { label: tr("Varieties below minimum"), value: `${sulur.alerts.below_threshold}` },
-              ] : [
-                { label: tr("Batches recorded"), value: sulur ? '0' : '—' },
-                { label: tr("Available sulur"), value: sulur ? '0' : '—' },
-              ]
-            } />
           </div>
-        )}
-
-        {showPost && (<section aria-label={tr("Post-Harvest Management analytics")} className="mb-10">
-        <ModuleHeading module="post_harvest" action={
-          <div className="flex flex-wrap justify-end gap-2">
-            {([['harvest', tr("Harvest")], ['transport', tr("Transport")], ['waste', tr("Waste")]] as const).map(([type, label]) => (
-              <button key={type} onClick={() => handleExport(type)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-gray-200 bg-white rounded-lg hover:bg-gray-50 text-gray-700 transition-colors">
-                <Download size={13} /> {label} {tr("PDF")}
-              </button>
-            ))}
-          </div>
-        } />
-
-        {/* Summary KPIs */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-8">
-          {KPI_ROWS.map((kpi) => (
-            <div key={kpi.metric} className="bg-white rounded-2xl border border-gray-100 shadow-sm px-3 py-3">
-              <p className="text-[10px] text-gray-400 uppercase tracking-wide leading-tight mb-1">{kpi.metric}</p>
-              <p className="text-base font-bold text-gray-900">{kpi.value}</p>
-              <p className={`text-xs font-medium mt-0.5 ${kpi.positive ? 'text-green-600' : 'text-red-600'}`}>{kpi.change}</p>
-            </div>
-          ))}
+          <SectionTabs label={tr("Section")} value={section} onChange={setSection} options={sections} />
         </div>
 
-        {/* Row 1: Harvest trend + Quality distribution */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-          <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
-            <SectionHeader title={tr("Harvest Volume Over Time")} sub={tr("Monthly volume in kg and batch count")} />
-            <ResponsiveContainer width="100%" height={240}>
-              <AreaChart data={HARVEST_TREND} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-                <defs>
-                  <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%"  stopColor={CHART_COLORS.primary} stopOpacity={0.2} />
-                    <stop offset="95%" stopColor={CHART_COLORS.primary} stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                <YAxis yAxisId="left"  tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8, border: '1px solid #e5e7eb' }} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Area yAxisId="left" type="monotone" dataKey="kg" name="Volume (kg)" stroke={CHART_COLORS.primary} strokeWidth={2} fill="url(#g1)" />
-                <Line yAxisId="right" type="monotone" dataKey="batches" name="Batches" stroke={CHART_COLORS.secondary} strokeWidth={2} dot={{ r: 3 }} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+        {module === 'post_harvest' && error && <ErrorBox text={error} />}
+        {module === 'sulur' && sulurError && <ErrorBox text={sulurError} />}
 
-          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
-            <SectionHeader title={tr("Grade Distribution")} sub={tr("Share of graded weight (kg), last 6 months")} />
-            {QUALITY_DATA.length === 0 ? (
-              <p className="flex items-center justify-center h-[220px] text-sm text-gray-400 text-center">
-                {tr("No batches with recorded grade quantities in this period.")}
-              </p>
-            ) : (
-            <ResponsiveContainer width="100%" height={220}>
-              <PieChart>
-                <Pie
-                  data={QUALITY_DATA}
-                  cx="50%"
-                  cy="50%"
-                  outerRadius={90}
-                  dataKey="value"
-                  labelLine={false}
-                  label={renderLabel}
-                >
-                  {QUALITY_DATA.map((entry, i) => (
-                    <Cell key={i} fill={entry.fill} />
-                  ))}
-                </Pie>
-                <Tooltip formatter={(v: number) => [tr("{0} kg", v.toLocaleString()), tr("Graded weight")]} contentStyle={{ fontSize: 12, borderRadius: 8 }} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-              </PieChart>
-            </ResponsiveContainer>
+        {module === 'post_harvest' ? (
+          <>
+            <PostHarvestKpis kpis={ov?.kpis ?? null} />
+            {section === 'harvest' && <HarvestSection ov={ov} months={ovMonths} plots={plots} plotsFailed={sideError.plots} />}
+            {section === 'quality' && <QualitySection ov={ov} months={ovMonths} />}
+            {section === 'waste' && <WasteSection ov={ov} months={ovMonths} stats={wasteStats} statsFailed={sideError.waste} />}
+            {section === 'transport' && <TransportSection ov={ov} months={ovMonths} />}
+          </>
+        ) : (
+          <>
+            <SulurKpis data={su} />
+            {su && !su.has_data ? <SulurEmpty /> : (
+              <>
+                {section === 'stock' && <StockSection data={su} />}
+                {section === 'movements' && <MovementsSection data={su} months={suMonths} />}
+              </>
             )}
-            {excludedBatches > 0 && (
-              <p className="mt-2 text-xs text-gray-500">
-                {tr("Excludes")} {grading!.legacy_batches} {tr("legacy and")} {grading!.ungraded_batches} {tr("ungraded batch(es) with no grade quantities.")}
-              </p>
-            )}
-          </div>
-        </div>
-
-        {/* Row: Marketable yield (FR09) */}
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 mb-6">
-          <div className="flex flex-col lg:flex-row lg:items-start gap-6">
-            <div className="lg:w-64 shrink-0 space-y-4">
-              <SectionHeader title={tr("Marketable Yield")} sub={tr("Grade-based batches, last 6 months")} />
-              <div>
-                <p className="text-xs text-gray-500 uppercase tracking-wide">
-                  <span className="cursor-help" title={tr("Sum of marketable kg divided by sum of harvested kg. Batches are weighted by their quantity, not averaged.")}>{tr("Farm yield (weighted)")}</span>
-                </p>
-                <p className="text-3xl font-bold text-gray-900 tabular-nums">
-                  {grading?.marketable_yield_percent != null ? `${grading.marketable_yield_percent}%` : '—'}
-                </p>
-              </div>
-              <dl className="grid grid-cols-2 lg:grid-cols-1 gap-3 text-sm">
-                <div>
-                  <dt className="text-xs text-gray-500">{tr("Marketable quantity")}</dt>
-                  <dd className="font-semibold text-gray-900 tabular-nums">{(grading?.marketable_kg ?? 0).toLocaleString()} {tr("kg")}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-gray-500">{tr("Spoiled, rejected or excluded")}</dt>
-                  <dd className="font-semibold text-gray-900 tabular-nums">
-                    {Math.round(((grading?.non_marketable_kg ?? 0) + (grading?.spoilage_kg ?? 0) + (grading?.rejected_kg ?? 0)) * 100) / 100} {tr("kg")}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-gray-500">{tr("Graded batches")}</dt>
-                  <dd className="font-semibold text-gray-900 tabular-nums">
-                    {grading?.graded_batches ?? 0} {tr("of")} {(grading?.harvested_kg ?? 0).toLocaleString()} {tr("kg")}
-                  </dd>
-                </div>
-              </dl>
-              {excludedBatches > 0 && (
-                <p className="text-xs text-gray-500">
-                  {tr("Not included:")} {grading!.legacy_batches} {tr("legacy (")}{grading!.legacy_kg.toLocaleString()} {tr("kg) and")}{' '}
-                  {grading!.ungraded_batches} {tr("ungraded (")}{grading!.ungraded_kg.toLocaleString()} {tr("kg) batch(es).")}
-                </p>
-              )}
-            </div>
-            <div className="flex-1 min-w-0">
-              <ResponsiveContainer width="100%" height={240}>
-                <ComposedChart data={YIELD_TREND} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                  <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                  <YAxis yAxisId="kg" tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                  <YAxis yAxisId="pct" orientation="right" domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                  <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }}
-                    formatter={(v, name) => [
-                      v == null ? tr("No graded batches") : name === 'Yield' ? `${v}%` : tr("{0} kg", Number(v).toLocaleString()), name,
-                    ]} />
-                  <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar yAxisId="kg" dataKey="marketable_kg" name="Marketable" fill="#166534" radius={[4, 4, 0, 0]} maxBarSize={40} />
-                  <Line yAxisId="pct" type="monotone" dataKey="marketable_yield_percent" name="Yield" stroke={CHART_COLORS.tertiary}
-                    strokeWidth={2} dot={{ r: 3 }} connectNulls={false} />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2: Waste by type + Transport trend */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
-            <SectionHeader title={tr("Waste by Type")} sub={tr("Total kg per waste category, last 6 months")} />
-            <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={WASTE_BY_TYPE} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                <XAxis dataKey="type" tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }} formatter={(v: number) => [tr("{0} kg", v), tr("Waste")]} />
-                <Bar dataKey="kg" name="Waste (kg)" radius={[4, 4, 0, 0]}>
-                  {WASTE_BY_TYPE.map((_, i) => (
-                    <Cell key={i} fill={[CHART_COLORS.danger, CHART_COLORS.tertiary, '#f97316', CHART_COLORS.secondary, '#8b5cf6'][i % 5]} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
-            <SectionHeader title={tr("Collections & Deliveries")} sub={tr("Monthly buyer collections and farm deliveries: completed vs overdue")} />
-            <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={TRANSPORT_TREND} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                {/* One stacked bar per arrangement, so collections are never counted as deliveries */}
-                <Bar dataKey="collected" stackId="pickup" name={tr("Collected")} fill={CHART_COLORS.primary} />
-                <Bar dataKey="collection_overdue" stackId="pickup" name={tr("Collection overdue")} fill={CHART_COLORS.tertiary} radius={[4, 4, 0, 0]} />
-                <Bar dataKey="delivered" stackId="delivery" name={tr("Delivered on time")} fill={CHART_COLORS.secondary} />
-                <Bar dataKey="delayed"   stackId="delivery" name={tr("Delivery late or overdue")} fill={CHART_COLORS.danger} radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Waste causes, handling and estimated value (moved from Waste Management) */}
-        <WasteInsightsPanel />
-
-        {/* KPI Table */}
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-          <div className="px-5 py-4 border-b border-gray-100">
-            <SectionHeader title={tr("Key Performance Indicators")} sub={tr("Last 30 days, with change against the 30 days before")} />
-          </div>
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="bg-gray-50 border-b border-gray-100">
-                <th className="text-left px-5 py-3 text-xs text-gray-500 font-semibold uppercase tracking-wide">{tr("Metric")}</th>
-                <th className="text-right px-5 py-3 text-xs text-gray-500 font-semibold uppercase tracking-wide">{tr("Value")}</th>
-                <th className="text-right px-5 py-3 text-xs text-gray-500 font-semibold uppercase tracking-wide">{tr("Change")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {KPI_ROWS.map((row, i) => (
-                <tr key={row.metric} className={`border-b border-gray-50 ${i % 2 ? 'bg-gray-50/30' : ''}`}>
-                  <td className="px-5 py-3 text-gray-700 font-medium">{row.metric}</td>
-                  <td className="px-5 py-3 text-right font-semibold text-gray-900">{row.value}</td>
-                  <td className="px-5 py-3 text-right">
-                    <span className={`font-semibold ${row.positive ? 'text-green-600' : 'text-red-600'}`}>
-                      {row.change}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        </section>)}
-
-        {showSulur && (
-          <section aria-label={tr("Sulur Inventory analytics")} className="mb-10">
-            <ModuleHeading module="sulur" />
-            <SulurAnalyticsPanel data={sulur} error={sulurError} />
-          </section>
+          </>
         )}
-
-        {/* AI Metrics */}
-        {aiMetrics && (
-          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 mb-6">
-            <SectionHeader title={tr("PineTrack Agent Activity")} sub={tr("How often the agent has been used, across all modules")} />
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div className="bg-purple-50 rounded-xl p-4">
-                <p className="text-xs text-purple-600 font-semibold uppercase tracking-wide">{tr("Total Predictions")}</p>
-                <p className="text-2xl font-bold text-purple-900 mt-1">{aiMetrics.total_predictions}</p>
-              </div>
-              <div className="bg-purple-50 rounded-xl p-4">
-                <p className="text-xs text-purple-600 font-semibold uppercase tracking-wide">{tr("Avg Confidence")}</p>
-                <p className="text-2xl font-bold text-purple-900 mt-1">
-                  {Math.round(aiMetrics.average_confidence * 100)}%
-                </p>
-              </div>
-              {aiMetrics.by_prediction_type && Object.entries(aiMetrics.by_prediction_type).slice(0, 2).map(([type, count]) => (
-                <div key={type} className="bg-purple-50 rounded-xl p-4">
-                  <p className="text-xs text-purple-600 font-semibold uppercase tracking-wide capitalize">{trEnum(type)}</p>
-                  <p className="text-2xl font-bold text-purple-900 mt-1">{count as number}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
       </div>
     </AdminLayout>
   )
 }
 
+function ErrorBox({ text }: { text: string }) {
+  return (
+    <div className="mb-5 flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-800">
+      <AlertTriangle size={15} className="shrink-0 text-gray-500" /> {text}
+    </div>
+  )
+}
+
+function Caption({ children }: { children: React.ReactNode }) {
+  return <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">{children}</p>
+}
+
+function TwoCards({ children }: { children: React.ReactNode }) {
+  return <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">{children}</div>
+}
+
+function Loading() {
+  return <Empty>{tr("Loading…")}</Empty>
+}
+
+// ── Post-Harvest ─────────────────────────────────────────────────────────────
+
+function PostHarvestKpis({ kpis }: { kpis: AnalyticsOverview['kpis'] | null }) {
+  const c: PeriodKpis | undefined = kpis?.current
+  const p: PeriodKpis | undefined = kpis?.previous
+  // The change line appears only when the previous 30 days have data for that figure
+  const prevHarvest = !!p && p.harvest_batches > 0
+  // No deliveries in a period gives 0% and 0 days; any delivery makes one of them non-zero
+  const prevTransport = !!p && (p.on_time_rate_percent > 0 || p.avg_delivery_delay_days > 0)
+
+  return (
+    <div className="mb-5">
+      <Caption>{tr("Last 30 days")}</Caption>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiTile label={tr("Total harvested")} value={c ? kg(c.harvest_volume_kg) : '—'}
+          sub={c ? batchCount(c.harvest_batches) : undefined}
+          change={c && p && prevHarvest ? change(c.harvest_volume_kg, p.harvest_volume_kg, ' kg', true) : null} />
+        <KpiTile label={tr("Marketable yield")}
+          value={c?.marketable_yield_percent != null ? `${c.marketable_yield_percent}%` : '—'}
+          sub={c ? (c.marketable_yield_percent != null
+            ? tr("{0} marketable, {1} graded", kg(c.marketable_kg), c.graded_batches)
+            : tr("No graded batches")) : undefined}
+          change={c && p && p.marketable_yield_percent != null ? change(c.marketable_yield_percent, p.marketable_yield_percent, ' pts', true) : null} />
+        <KpiTile label={tr("Waste rate")} value={c ? `${c.waste_rate_percent}%` : '—'}
+          sub={c ? tr("{0} recorded", kg(c.waste_kg)) : undefined}
+          change={c && p && prevHarvest ? change(c.waste_rate_percent, p.waste_rate_percent, ' pts', false) : null} />
+        <KpiTile label={tr("Transport on time")} value={c ? `${c.on_time_rate_percent}%` : '—'}
+          sub={c ? tr("average delay {0} days", c.avg_delivery_delay_days) : undefined}
+          change={c && p && prevTransport ? change(c.on_time_rate_percent, p.on_time_rate_percent, ' pts', true) : null} />
+      </div>
+    </div>
+  )
+}
+
+function HarvestSection({ ov, months, plots, plotsFailed }: {
+  ov: AnalyticsOverview | null; months: Months; plots: Plot[] | null; plotsFailed: boolean
+}) {
+  const trend = (ov?.harvest_trend ?? []).map((m, i, all) => ({
+    ...m, label: i === all.length - 1 ? `${m.month}*` : m.month,
+  }))
+  const lastTwo = trend.slice(-2)
+  const plotRows = (plots ?? []).filter((p) => p.harvested_kg > 0).map((p) => ({
+    key: String(p.id), label: p.name, value: p.harvested_kg,
+    detail: `${kg(p.harvested_kg)} · ${batchCount(p.batch_count)}`,
+  }))
+
+  return (
+    <TwoCards>
+      <Card title={tr("Harvest volume over time")}
+        sub={tr("Kilograms per month, last {0} months · *current month", months)}
+        footer={ov && lastTwo.length === 2 ? tr("{0}: {1} · {2}: {3} so far",
+          lastTwo[0].month, batchCount(lastTwo[0].batches), lastTwo[1].month, batchCount(lastTwo[1].batches)) : undefined}>
+        {!ov ? <Loading /> : (
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart data={trend} margin={{ top: 20, right: 8, bottom: 0, left: -8 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#eef2ef" vertical={false} />
+              <XAxis dataKey="label" tick={AXIS} axisLine={false} tickLine={false} />
+              <YAxis tick={AXIS} tickFormatter={(v: number) => v.toLocaleString()} axisLine={false} tickLine={false} />
+              <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: '#f0fdf4' }}
+                formatter={(v: number) => [kg(v), tr("Harvested")]} />
+              <Bar dataKey="kg" radius={[4, 4, 0, 0]} maxBarSize={44}>
+                {trend.map((_, i) => <Cell key={i} fill={i === trend.length - 1 ? GREEN.mid : GREEN.main} />)}
+                <LabelList dataKey="kg" position="top" fontSize={11} fill="#374151"
+                  formatter={(v: number) => (v > 0 ? kg(v) : '')} />
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+      </Card>
+
+      <Card title={tr("Harvest by plot")} sub={tr("Total kg per plot, all batches (all time)")}
+        footer={tr("Batches not linked to a plot are not included.")}>
+        {plotsFailed ? <Empty>{tr("Plot totals could not be loaded.")}</Empty>
+          : !plots ? <Loading />
+          : plotRows.length === 0 ? <Empty>{tr("No batches are linked to a plot yet.")}</Empty>
+          : <HBarList rows={plotRows} />}
+      </Card>
+    </TwoCards>
+  )
+}
+
+function QualitySection({ ov, months }: { ov: AnalyticsOverview | null; months: Months }) {
+  const g = ov?.grading
+  const rows = g ? [
+    ...GRADES.map((grade) => ({ key: grade, label: tr("Grade {0}", grade), value: g.grade_kg[grade] ?? 0, detail: kg(g.grade_kg[grade] ?? 0) })),
+    { key: 'rejected', label: tr("Rejected"), value: g.rejected_kg, detail: kg(g.rejected_kg), muted: true },
+  ] : []
+  const excluded = g ? g.legacy_batches + g.ungraded_batches : 0
+
+  return (
+    <TwoCards>
+      <Card title={tr("Grade distribution")} sub={tr("Graded weight in kg, last {0} months", months)}>
+        {!g ? <Loading /> : rows.every((r) => r.value === 0)
+          ? <Empty>{tr("No batches with recorded grade quantities in this period.")}</Empty>
+          : <HBarList rows={rows} sort={false} />}
+      </Card>
+
+      <Card title={tr("Marketable yield")} sub={tr("Grade-based batches, last {0} months", months)}
+        footer={g && excluded > 0 ? <>
+          {tr("Not included:")} {g.legacy_batches} {tr("legacy (")}{g.legacy_kg.toLocaleString()} {tr("kg) and")}{' '}
+          {g.ungraded_batches} {tr("ungraded (")}{g.ungraded_kg.toLocaleString()} {tr("kg) batch(es).")}
+        </> : undefined}>
+        {!g ? <Loading /> : (
+          <>
+            <p className="text-xs text-gray-500" title={tr("Sum of marketable kg divided by sum of harvested kg. Batches are weighted by their quantity, not averaged.")}>
+              {tr("Farm yield (weighted)")}
+            </p>
+            <p className="mb-4 text-4xl font-bold tracking-tight text-green-900 tabular-nums">
+              {g.marketable_yield_percent != null ? `${g.marketable_yield_percent}%` : '—'}
+            </p>
+            <StatRows rows={[
+              [tr("Marketable quantity"), kg(g.marketable_kg)],
+              [tr("Spoiled, rejected or excluded"), kg(Math.round((g.non_marketable_kg + g.spoilage_kg + g.rejected_kg) * 100) / 100)],
+              [tr("Graded batches"), `${g.graded_batches} · ${kg(g.harvested_kg)}`],
+            ]} />
+          </>
+        )}
+      </Card>
+    </TwoCards>
+  )
+}
+
+function WasteSection({ ov, months, stats, statsFailed }: {
+  ov: AnalyticsOverview | null; months: Months; stats: WasteStats | null; statsFailed: boolean
+}) {
+  const causeRows = Object.entries(stats?.by_cause ?? {}).map(([k, v]) => ({
+    key: k, label: k === 'not_recorded' ? tr("Not recorded") : causeLabel(k), value: v, detail: kg(v), muted: k === 'not_recorded',
+  }))
+  const typeRows = (ov?.waste_by_type ?? []).map((w) => ({ key: w.type, label: pretty(w.type), value: w.kg, detail: kg(w.kg) }))
+  const c = ov?.kpis.current
+
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <Card title={tr("Waste by cause")} sub={tr("kg per cause, all waste records (all time)")}
+        footer={stats ? tr("Total waste: {0} across {1} record(s), all time", kg(stats.total_waste_kg), stats.total_records) : undefined}>
+        {statsFailed ? <Empty>{tr("Waste analysis could not be loaded.")}</Empty>
+          : !stats ? <Loading />
+          : causeRows.length === 0 ? <Empty>{tr("No records yet.")}</Empty>
+          : <HBarList rows={causeRows} />}
+      </Card>
+
+      <Card title={tr("Waste by type")} sub={tr("kg per waste type, last {0} months", months)}
+        footer={ov && c ? <>
+          {tr("Total in the last {0} months: {1}", months, kg(sum(ov.waste_by_type, (w) => w.kg)))}
+          <br />{tr("Waste rate, last 30 days: {0}% ({1})", c.waste_rate_percent, kg(c.waste_kg))}
+        </> : undefined}>
+        {!ov ? <Loading /> : typeRows.length === 0 ? <Empty>{tr("No waste recorded in this period.")}</Empty> : <HBarList rows={typeRows} />}
+      </Card>
+    </div>
+  )
+}
+
+function TransportSection({ ov, months }: { ov: AnalyticsOverview | null; months: Months }) {
+  const trend = ov?.transport_trend ?? []
+  const c = ov?.kpis.current
+  return (
+    <TwoCards>
+      <Card title={tr("Collections and deliveries")}
+        sub={tr("Buyer collections and farm deliveries per month: completed vs overdue, last {0} months", months)}>
+        {!ov ? <Loading /> : (
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart data={trend} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#eef2ef" vertical={false} />
+              <XAxis dataKey="month" tick={AXIS} axisLine={false} tickLine={false} />
+              <YAxis tick={AXIS} tickFormatter={(v: number) => v.toLocaleString()} axisLine={false} tickLine={false} allowDecimals={false} />
+              <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: '#f0fdf4' }} />
+              <Legend wrapperStyle={{ fontSize: 12 }} iconType="circle" iconSize={8} formatter={legendText} />
+              {/* One stacked bar per arrangement, so collections are never counted as deliveries */}
+              <Bar dataKey="collected" stackId="pickup" name={tr("Collected")} fill={GREEN.main} maxBarSize={28} />
+              <Bar dataKey="collection_overdue" stackId="pickup" name={tr("Collection overdue")} fill={GREEN.grey} radius={[4, 4, 0, 0]} maxBarSize={28} />
+              <Bar dataKey="delivered" stackId="delivery" name={tr("Delivered on time")} fill={GREEN.mid} maxBarSize={28} />
+              <Bar dataKey="delayed" stackId="delivery" name={tr("Delivery late or overdue")} fill={GREEN.greyDark} radius={[4, 4, 0, 0]} maxBarSize={28} />
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+      </Card>
+
+      <Card title={tr("On-time performance")} sub={tr("Rate and delay: last 30 days · counts: last {0} months", months)}>
+        {!ov || !c ? <Loading /> : (
+          <>
+            <p className="text-xs text-gray-500">{tr("Farm deliveries on time, last 30 days")}</p>
+            <p className="text-4xl font-bold tracking-tight text-green-900 tabular-nums">{c.on_time_rate_percent}%</p>
+            <p className="mb-4 text-xs text-gray-500">{tr("average delay {0} days", c.avg_delivery_delay_days)}</p>
+            <StatRows rows={[
+              [tr("Buyer pickups collected"), String(sum(trend, (t) => t.collected ?? 0))],
+              [tr("Buyer pickups overdue"), String(sum(trend, (t) => t.collection_overdue ?? 0))],
+              [tr("Farm deliveries on time"), String(sum(trend, (t) => t.delivered))],
+              [tr("Farm deliveries late or overdue"), String(sum(trend, (t) => t.delayed))],
+            ]} />
+          </>
+        )}
+      </Card>
+    </TwoCards>
+  )
+}
+
+// ── Sulur Inventory (reads GET /analytics/sulur only) ────────────────────────
+
+function SulurKpis({ data }: { data: SulurAnalytics | null }) {
+  const below = data?.by_variety.filter((v) => v.below_threshold) ?? []
+  return (
+    <div className="mb-5">
+      <Caption>{tr("Current stock")}</Caption>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiTile label={tr("Available sulur")} value={data ? pcs(data.totals.available) : '—'}
+          sub={data ? batchCount(data.batches) : undefined} />
+        <KpiTile label={tr("Planted and reserved")} value={data ? pcs(data.totals.reserved) : '—'}
+          sub={data ? tr("reserved · {0} planted", data.totals.planted.toLocaleString()) : undefined} />
+        <KpiTile label={tr("Certified batches")} value={data ? tr("{0} of {1}", data.certified_batches, data.batches) : '—'}
+          sub={data ? tr("{0} with stock awaiting", data.alerts.uncertified_batches) : undefined} />
+        <KpiTile label={tr("Below minimum")}
+          value={data ? (data.alerts.below_threshold === 1 ? tr("1 variety") : tr("{0} varieties", data.alerts.below_threshold)) : '—'}
+          sub={data ? (below.length ? below.map((v) => v.variety).join(', ') : tr("All varieties above minimum")) : undefined} />
+      </div>
+    </div>
+  )
+}
+
+function SulurEmpty() {
+  return (
+    <div className={`${CARD} px-5 py-10 text-center`}>
+      <Layers size={22} strokeWidth={1.75} className="mx-auto text-gray-400" />
+      <p className="mt-2 text-sm font-medium text-gray-800">{tr("No Sulur batches recorded yet")}</p>
+      <p className="mt-1 text-sm text-gray-500">{tr("Analytics appear once batches and movements are recorded in Sulur Inventory.")}</p>
+      <Link to="/admin/sulur/stock" className="mt-3 inline-flex min-h-[44px] items-center rounded-lg border border-gray-200 px-4 text-sm font-medium text-gray-800 hover:border-green-700 hover:bg-green-50/50">
+        {tr("Open Stock & Batches")}
+      </Link>
+    </div>
+  )
+}
+
+function StockSection({ data }: { data: SulurAnalytics | null }) {
+  const rows = [...(data?.by_variety ?? [])].sort((a, b) => b.available - a.available)
+  const max = Math.max(1, ...rows.map((v) => Math.max(v.available, v.min_stock_threshold)))
+  return (
+    <TwoCards>
+      <Card title={tr("Stock by variety")} sub={tr("Current available sulur in pieces · grey tick = minimum stock")}>
+        {!data ? <Loading /> : rows.length === 0 ? <Empty>{tr("No records yet.")}</Empty> : (
+          <ul className="space-y-4">
+            {rows.map((v) => (
+              <li key={v.variety}>
+                <div className="flex items-baseline justify-between gap-3 text-sm">
+                  <span className="font-medium text-gray-900 truncate">{v.variety}</span>
+                  <span className="shrink-0 text-xs text-gray-600 tabular-nums">
+                    {tr("{0} available · {1} reserved", pcs(v.available), v.reserved.toLocaleString())}
+                  </span>
+                </div>
+                <div className="relative mt-1.5 h-2 rounded-full bg-gray-100" aria-hidden>
+                  <div className="h-2 rounded-full" style={{ width: `${(v.available / max) * 100}%`, background: v.below_threshold ? GREEN.mid : GREEN.main }} />
+                  {v.min_stock_threshold > 0 && (
+                    <span className="absolute -top-1 h-4 w-0.5 rounded bg-gray-400" style={{ left: `calc(${(v.min_stock_threshold / max) * 100}% - 1px)` }} />
+                  )}
+                </div>
+                {v.below_threshold && (
+                  <p className="mt-1 text-xs font-medium text-red-700">{tr("Below minimum ({0})", pcs(v.min_stock_threshold))}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card title={tr("Treatment status")} sub={tr("Current available sulur in pieces, by treatment")}
+        footer={data && data.alerts.aging_batches > 0 ? (
+          <span className="inline-flex items-center gap-1.5 text-gray-700">
+            <AlertTriangle size={13} className="shrink-0 text-gray-500" />
+            {data.alerts.aging_batches} {tr("batch(es) raw or curing for over 14 days.")}
+          </span>
+        ) : undefined}>
+        {!data ? <Loading /> : data.by_treatment.length === 0 ? <Empty>{tr("No records yet.")}</Empty> : (
+          <HBarList sort={false} rows={data.by_treatment.map((t) => ({
+            key: t.name, label: pretty(t.name), value: t.available, detail: `${pcs(t.available)} · ${batchCount(t.batches)}`,
+          }))} />
+        )}
+      </Card>
+    </TwoCards>
+  )
+}
+
+function MovementsSection({ data, months }: { data: SulurAnalytics | null; months: Months }) {
+  const trend = data?.movement_trend ?? []
+  const hasDamage = trend.some((m) => m.damage > 0)
+  return (
+    <TwoCards>
+      <Card title={tr("Stock movements over time")} sub={tr("Sulur received, planted and sold per month (pieces), last {0} months", months)}>
+        {!data ? <Loading /> : (
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart data={trend} margin={{ top: 8, right: 8, bottom: 0, left: -8 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#eef2ef" vertical={false} />
+              <XAxis dataKey="month" tick={AXIS} axisLine={false} tickLine={false} />
+              <YAxis tick={AXIS} tickFormatter={(v: number) => v.toLocaleString()} axisLine={false} tickLine={false} allowDecimals={false} />
+              <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: '#f0fdf4' }} formatter={(v: number, n) => [pcs(v), n]} />
+              <Legend wrapperStyle={{ fontSize: 12 }} iconType="circle" iconSize={8} formatter={legendText} />
+              <Bar dataKey="stock_in" name={tr("Received")} fill={GREEN.main} radius={[4, 4, 0, 0]} maxBarSize={22} />
+              <Bar dataKey="plant" name={tr("Planted")} fill={GREEN.mid} radius={[4, 4, 0, 0]} maxBarSize={22} />
+              <Bar dataKey="sell" name={tr("Sold")} fill={GREEN.light} radius={[4, 4, 0, 0]} maxBarSize={22} />
+              {hasDamage && <Bar dataKey="damage" name={tr("Damaged")} fill={GREEN.greyDark} radius={[4, 4, 0, 0]} maxBarSize={22} />}
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+      </Card>
+
+      <Card title={tr("Movement totals")} sub={tr("Pieces moved in the last {0} months", months)}>
+        {!data ? <Loading /> : (
+          <StatRows rows={[
+            [tr("Received"), pcs(sum(trend, (m) => m.stock_in))],
+            [tr("Planted"), pcs(sum(trend, (m) => m.plant))],
+            [tr("Sold"), pcs(sum(trend, (m) => m.sell))],
+            [tr("Damaged"), pcs(sum(trend, (m) => m.damage))],
+          ]} />
+        )}
+      </Card>
+    </TwoCards>
+  )
+}
